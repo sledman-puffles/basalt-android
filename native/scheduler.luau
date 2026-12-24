@@ -2,7 +2,7 @@ local function initialize(f, done, emit, compile, sharedEnvironment)
     local env = getfenv(f)
     local denyService = install_security(env)
     local roblox = getmetatable(sharedEnvironment).__index
-    local actorRuntime = sharedEnvironment.__basalt_actor_runtime
+    local actorRuntime = sharedEnvironment.__prism_actor_runtime
     local nativePrint, nativeWarn, nativeError = roblox.print, roblox.warn, roblox.error
     local console = install_console(env, sharedEnvironment, compile, f, emit ~= nil, actorRuntime)
     local messages = emit and env.cloneref(game:GetService("LogService")).MessageOut:Connect(function(text, kind)
@@ -74,8 +74,8 @@ local function initialize(f, done, emit, compile, sharedEnvironment)
         return runtime
     end
     local HttpService = env.cloneref(game:GetService("HttpService"))
-    local reportedName = "Basalt"
-    local readOk, encoded = pcall(env.readfile, ".basalt/settings.json")
+    local reportedName = "Prism"
+    local readOk, encoded = pcall(env.readfile, ".prism/settings.json")
     if readOk and type(encoded) == "string" and #encoded <= 4096 then
         local decodeOk, saved = pcall(function() return HttpService:JSONDecode(encoded) end)
         local name = decodeOk and type(saved) == "table" and type(saved.preferences) == "table" and saved.preferences.executorName
@@ -83,17 +83,17 @@ local function initialize(f, done, emit, compile, sharedEnvironment)
             reportedName = name
         end
     end
-    env.identifyexecutor = function() return sharedEnvironment.__basalt_executor_name or reportedName, "1.2.4" end
+    env.identifyexecutor = function() return sharedEnvironment.__prism_executor_name or reportedName, "1.2.4" end
     env.getexecutorname = env.identifyexecutor
     env.gethui = function()
-        local current = sharedEnvironment.__basalt_hui
+        local current = sharedEnvironment.__prism_hui
         if current and current.Parent then return current end
         local previous = env.getthreadidentity()
         env.setthreadidentity(8)
         local ok, container = pcall(function()
             local folder = Instance.new("Folder")
-            -- Keep Basalt's host separate from Roblox's own CoreGui folders.
-            folder.Name = "Basalt_UI"
+            -- Keep Prism's host separate from Roblox's own CoreGui folders.
+            folder.Name = "Prism_UI"
             folder.Parent = env.cloneref(game:GetService("CoreGui"))
             -- Return the canonical wrapper: a cloneref proxy breaks
             -- child.Parent == gethui() identity checks.
@@ -101,7 +101,7 @@ local function initialize(f, done, emit, compile, sharedEnvironment)
         end)
         env.setthreadidentity(previous)
         assert(ok, container)
-        sharedEnvironment.__basalt_hui = container
+        sharedEnvironment.__prism_hui = container
         return container
     end
     env.loadfile = function(path)
@@ -196,5 +196,5 @@ end
 
 return function(...)
     local ok, problem = xpcall(initialize, debug.traceback, ...)
-    if not ok then error("Basalt initialization failed: " .. tostring(problem), 0) end
+    if not ok then error("Prism initialization failed: " .. tostring(problem), 0) end
 end

@@ -3,9 +3,9 @@ local new, rounded, label, button, setUnit = context.new, context.rounded, conte
 local colors, observe = context.colors, context.observe
 local defaults = {textSize=13, syntaxHighlighting=true, lineNumbers=true, autoIndent=true,
     backgroundBlur=true, clearConsoleOnExecute=false, vulnerabilityProtection=true,
-    maxFps=60, uiScale=100, antiAfk=false, autoexecute=true, executorName="Basalt"}
+    maxFps=60, uiScale=100, antiAfk=false, autoexecute=true, executorName="Prism"}
 local values = table.clone(defaults)
-local path = ".basalt/settings.json"
+local path = ".prism/settings.json"
 local function valid(name, value)
     if name == "textSize" then return type(value) == "number" and value >= 11 and value <= 17 and value % 1 == 0 end
     if name == "maxFps" then return type(value) == "number" and value >= 1 and value <= 240 and value % 1 == 0 end
@@ -22,7 +22,7 @@ pcall(function()
         if valid(name, saved.preferences[name]) then values[name] = saved.preferences[name] end
     end
 end)
-context.shared.__basalt_executor_name=values.executorName
+context.shared.__prism_executor_name=values.executorName
 local function applyProtection(value)
     if type(context.protection) ~= "function" then return false end
     local ok, actual = pcall(context.protection, value)
@@ -92,11 +92,11 @@ end
 toggle("BackgroundBlur", "backgroundBlur", "Background blur", "Soften the game behind the menu")
 category("Automation")
 toggle("AntiAfk", "antiAfk", "Anti-AFK", "Prevent idle disconnects when available")
-toggle("Autoexecute", "autoexecute", "Autoexecute", "Run .lua and .luau from basalt/autoexec")
+toggle("Autoexecute", "autoexecute", "Autoexecute", "Run .lua and .luau from prism/autoexec")
 category("Compatibility")
 local nameRow=row("ExecutorName","Executor name","Reported by identifyexecutor()")
 local nameInput=rounded(new("TextBox","Name",nameRow,{
-    Text=values.executorName,PlaceholderText="Basalt",ClearTextOnFocus=false,
+    Text=values.executorName,PlaceholderText="Prism",ClearTextOnFocus=false,
     BackgroundColor3=colors.selected,TextColor3=colors.text,PlaceholderColor3=colors.muted,
     TextXAlignment=Enum.TextXAlignment.Center,Font=Enum.Font.BuilderSansMedium,TextSize=10,
     Size=UDim2.fromOffset(108,28),Position=UDim2.new(1,-120,0.5,-14),ZIndex=8,
@@ -202,7 +202,7 @@ function settings.set(name, value)
     end
     local before = table.clone(values)
     values[name] = value
-    if name == "executorName" then context.shared.__basalt_executor_name=value end
+    if name == "executorName" then context.shared.__prism_executor_name=value end
     if settings.changed then settings.changed(table.clone(values), before) end
     refresh()
     save()
@@ -234,8 +234,8 @@ for _,control in settings.controls do
     if control:IsA("GuiButton") then context.buttonMotion(control) end
 end
 pcall(function()
-    if not isfolder("basalt") then makefolder("basalt") end
-    if not isfolder("basalt/autoexec") then makefolder("basalt/autoexec") end
+    if not isfolder("prism") then makefolder("prism") end
+    if not isfolder("prism/autoexec") then makefolder("prism/autoexec") end
 end)
 pcall(setfpscap,values.maxFps)
 if values.antiAfk and not applyAntiAfk(true) then values.antiAfk=false;save() end

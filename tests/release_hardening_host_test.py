@@ -9,7 +9,7 @@ import unittest
 from websockets.sync.server import serve
 
 ROOT = Path(__file__).resolve().parents[1]
-DEPS = Path(os.environ.get("BASALT_TEST_DEPS", "/tmp/opencode"))
+DEPS = Path(os.environ.get("PRISM_TEST_DEPS", "/tmp/opencode"))
 JARS = tuple(DEPS / name for name in ("okhttp.jar", "kotlin-stdlib.jar", "okio.jar", "json.jar"))
 if not DEPS.is_dir() or any(not path.is_file() for path in JARS):
     raise unittest.SkipTest("local Java transport test dependencies are unavailable")
@@ -39,7 +39,7 @@ def echo(connection):
         connection.send(message)
 
 
-with tempfile.TemporaryDirectory(prefix="basalt-hardening-", dir=DEPS) as directory:
+with tempfile.TemporaryDirectory(prefix="prism-hardening-", dir=DEPS) as directory:
     stage = Path(directory)
     source = stage / "cleanup.c"
     source.write_text('#include "legacy_diagnostics.h"\nint main(int n,char**v){if(n!=2)return 1;cleanup_legacy_diagnostics(v[1]);return 0;}')
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="basalt-hardening-", dir=DEPS) as direct
                     'public static String encodeToString(byte[] b,int f){return java.util.Base64.getEncoder().encodeToString(b);} }')
     classpath = os.pathsep.join(map(str, [stage, *JARS]))
     subprocess.run(["javac", "--release", "8", "-cp", classpath, "-d", str(stage), str(stub),
-                    str(ROOT / "native/android/BasaltHttp.java"), str(ROOT / "tests/TransportHardeningTest.java")], check=True)
+                    str(ROOT / "native/android/PrismHttp.java"), str(ROOT / "tests/TransportHardeningTest.java")], check=True)
     http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HTTP)
     threading.Thread(target=http.serve_forever, daemon=True).start()
     try:

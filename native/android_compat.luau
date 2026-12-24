@@ -1,7 +1,7 @@
 return function(env, shared)
     local registerAsset = env.getcustomasset
-    local audioAssets = shared.__basaltAudioAssets or {items={}, order={}}
-    shared.__basaltAudioAssets = audioAssets
+    local audioAssets = shared.__prismAudioAssets or {items={}, order={}}
+    shared.__prismAudioAssets = audioAssets
     env.getcustomasset = function(path)
         local uri = registerAsset(path)
         local extension = path:lower():match("%.([%w]+)$")
@@ -10,7 +10,7 @@ return function(env, shared)
             -- Android's audio decoder initializes asynchronously. Prime it
             -- before returning so immediate Sound:Play calls start reliably.
             local sound = Instance.new("Sound")
-            sound.Name = "BasaltAudioCache"
+            sound.Name = "PrismAudioCache"
             sound.Volume = 0
             sound.SoundId = uri
             sound.Parent = game:GetService("SoundService")
@@ -50,10 +50,10 @@ return function(env, shared)
             for name in headers do
                 assert(type(name) == "string", "header names must be strings")
                 agent = agent or name:lower() == "user-agent"
-                fingerprint = fingerprint or name:lower() == "basalt-fingerprint"
+                fingerprint = fingerprint or name:lower() == "prism-fingerprint"
             end
-            if not agent then headers["User-Agent"] = "Basalt/1.2.2 (Android ARM64)" end
-            if not fingerprint then headers["Basalt-Fingerprint"] = env.gethwid() end
+            if not agent then headers["User-Agent"] = "Prism/1.2.2 (Android ARM64)" end
+            if not fingerprint then headers["Prism-Fingerprint"] = env.gethwid() end
             payload.Headers = headers
         end
         return request(payload)

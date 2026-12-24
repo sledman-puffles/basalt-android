@@ -1,4 +1,4 @@
-# Building Basalt
+# Building Prism
 
 ## Linux x86_64 build (Roblox 2.750.2046)
 
@@ -10,13 +10,13 @@ git submodule update --init --recursive
 make -C native PLATFORM=linux MODE=development -j4
 ```
 
-The output is `native/libbasalt-linux-x86_64-dev.so`. Use `MODE=release` for
-`native/libbasalt-linux-x86_64.so`. Start the Roblox client and run Lua with
-the custom client in `linux/basalt`:
+The output is `native/libprism-linux-x86_64-dev.so`. Use `MODE=release` for
+`native/libprism-linux-x86_64.so`. Start the Roblox client and run Lua with
+the custom client in `linux/prism`:
 
 ```sh
-./linux/basalt launch
-./linux/basalt exec -e 'return 1 + 1'
+./linux/prism launch
+./linux/prism exec -e 'return 1 + 1'
 ```
 
 See `linux/README.md` for all commands, modes, and data paths. The desktop
@@ -37,9 +37,9 @@ export ANDROID_NDK_HOME=/path/to/android-ndk-r28b
 make -C native MODE=release ARM_ENGINE=744 ARM_FULL=1 -j4
 ```
 
-The output is `native/libbasalt-744-full.so`. For a local diagnostic build use
+The output is `native/libprism-744-full.so`. For a local diagnostic build use
 `MODE=development` with the same `ARM_ENGINE` and `ARM_FULL` flags; its output
-is `native/libbasalt-744-full-dev.so`. Do not distribute the development
+is `native/libprism-744-full-dev.so`. Do not distribute the development
 library as a release.
 
 `ARM_ENGINE=743` selects the older ARM64 port; `ABI=x86_64 ARM_ENGINE=744`
@@ -74,8 +74,8 @@ an installation signed by another key.
 ```sh
 python3 -m pip install -r requirements-dev.txt
 python3 -m unittest discover -s tests -p '*_test.py'
-cc -std=c11 -Wall -Wextra -Werror native/protocol_smoke.c -o /tmp/basalt-protocol-smoke
-/tmp/basalt-protocol-smoke
+cc -std=c11 -Wall -Wextra -Werror native/protocol_smoke.c -o /tmp/prism-protocol-smoke
+/tmp/prism-protocol-smoke
 ```
 
 Device-level tests require a compatible installed client and a development

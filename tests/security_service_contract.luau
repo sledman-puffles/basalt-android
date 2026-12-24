@@ -31,7 +31,7 @@ for class, names in targets do
                 }
                 for route, call in routes do
                     local ok, problem = pcall(call)
-                    if not ok and tostring(problem):find("Basalt security:", 1, true) then passed += 1
+                    if not ok and tostring(problem):find("Prism security:", 1, true) then passed += 1
                     elseif (name == "HttpGet" or name == "HttpGetAsync") and not ok and tostring(problem):find("HTTP ", 1, true) then
                         passed += 1
                     else failures[#failures + 1] = class .. "." .. name .. " " .. route .. " identity=" .. identity .. " " .. tostring(problem) end

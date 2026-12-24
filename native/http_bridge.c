@@ -18,11 +18,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <ctype.h>
-#if BASALT_DEV_BRIDGE && !defined(BASALT_LINUX)
+#if PRISM_DEV_BRIDGE && !defined(PRISM_LINUX)
 #include <android/log.h>
 #endif
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 #define HTTP_HOST "10.0.2.2"
 #define HTTP_PORT 17981
 #endif
@@ -54,7 +54,7 @@ static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static TValue* base(void* L) { return *(TValue**)((uint8_t*)L + 0x20); }
 static TValue* top(void* L) { return *(TValue**)((uint8_t*)L + 0x38); }
 #define L_TOP_OFFSET 0x38
-#elif (defined(BASALT_ARM_744) && BASALT_ARM_744)
+#elif (defined(PRISM_ARM_744) && PRISM_ARM_744)
 static TValue* base(void* L) { return *(TValue**)((uint8_t*)L + 0x58); }
 static TValue* top(void* L) { return *(TValue**)((uint8_t*)L + 0x70); }
 #define L_TOP_OFFSET 0x70
@@ -108,7 +108,7 @@ static int poll_failure(void* L, const char* message)
     return 3;
 }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static int connect_host(char* error, size_t size)
 {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -174,7 +174,7 @@ static void* relay(void* parameter)
     char error[192] = {0};
     char* buffer = NULL;
     size_t used = 0, body_length = 0;
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     if (!host_only(task->request, task->request_size))
 #endif
     {
@@ -199,7 +199,7 @@ static void* relay(void* parameter)
         // returned directly, not retried through an unrelated desktop relay.
         if (error[0]) goto finish;
     }
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     int fd = connect_host(error, sizeof(error));
     if (fd >= 0)
     {
@@ -304,12 +304,12 @@ static int request_start(void* L)
     }
     if (!task)
     {
-#if BASALT_DEV_BRIDGE && !defined(BASALT_LINUX)
+#if PRISM_DEV_BRIDGE && !defined(PRISM_LINUX)
         int pending = 0, completed = 0;
         for (int i = 0; i < HTTP_MAX_JOBS; ++i)
             if (jobs[i].state == 1) ++pending;
             else if (jobs[i].state == 2) ++completed;
-        __android_log_print(ANDROID_LOG_WARN, "BasaltHTTP", "queue full: pending=%d completed=%d", pending, completed);
+        __android_log_print(ANDROID_LOG_WARN, "PrismHTTP", "queue full: pending=%d completed=%d", pending, completed);
 #endif
         pthread_mutex_unlock(&lock);
         return failure(L, "too many pending HTTP requests");

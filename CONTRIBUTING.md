@@ -23,5 +23,5 @@ that you force-add or previously committed.
 After staging, `python3 scripts/check_public_tree.py` catches common export
 mistakes. It does not replace a manual review of the staged diff.
 
-Contributions to Basalt-owned source are under [MIT](LICENSE). Keep existing
+Contributions to Prism-owned source are under [MIT](LICENSE). Keep existing
 notices for third-party files and artwork; see [NOTICE.md](NOTICE.md).

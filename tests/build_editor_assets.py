@@ -1,4 +1,4 @@
-"""Build the pinned Lucide atlas and transparent Basalt brand artwork."""
+"""Build the pinned Lucide atlas and transparent Prism brand artwork."""
 import argparse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -57,7 +57,7 @@ def main():
         mark.thumbnail((192, 192), Image.Resampling.LANCZOS)
         canvas = Image.new("RGBA", (256, 256))
         canvas.alpha_composite(mark, ((256 - mark.width) // 2, (256 - mark.height) // 2))
-        canvas.save(ASSETS / "basalt-logo.png")
+        canvas.save(ASSETS / "prism-logo.png")
     print(f"Lucide {VERSION}: {len(ICONS) + len(HUB_ICONS)} icons; assets in {ASSETS}")
 
 

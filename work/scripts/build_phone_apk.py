@@ -15,16 +15,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "work"
-BASE = WORK / "base_basalt_android10_helpers.apk"
+BASE = WORK / "base_prism_android10_helpers.apk"
 SPLIT = WORK / "split_config.arm64_v8a.apk"
-LIBRARY = ROOT / "native/libbasalt.so"
-SIGNING_DIR = Path(os.environ.get("BASALT_SIGNING_KEY_DIR", ROOT / "keys"))
-KEYSTORE = SIGNING_DIR / "basalt.keystore"
+LIBRARY = ROOT / "native/libprism.so"
+SIGNING_DIR = Path(os.environ.get("PRISM_SIGNING_KEY_DIR", ROOT / "keys"))
+KEYSTORE = SIGNING_DIR / "prism.keystore"
 LEGACY_KEYSTORE = SIGNING_DIR / "rbxexec.keystore"
-SIGNING_LINEAGE = SIGNING_DIR / "basalt-signing-lineage.bin"
+SIGNING_LINEAGE = SIGNING_DIR / "prism-signing-lineage.bin"
 MIN_SDK = int((ROOT / "native/android_api.txt").read_text().strip())
-OUTPUT = WORK / "Basalt-1.2.1-optional-protection.apk"
-LIBRARY_NAME = "lib/arm64-v8a/libbasalt.so"
+OUTPUT = WORK / "Prism-1.2.1-optional-protection.apk"
+LIBRARY_NAME = "lib/arm64-v8a/libprism.so"
 SPLIT_META = "com.android.vending.splits.required"
 SPLIT_ABI = "base__abi"
 NDK_STRIP = Path.home() / "android-tools/ndk/android-ndk-r28b/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
@@ -44,7 +44,7 @@ class Target:
 
     @property
     def library_name(self) -> str:
-        return f"lib/{self.abi}/libbasalt.so"
+        return f"lib/{self.abi}/libprism.so"
 
     @property
     def engine_name(self) -> str:
@@ -58,7 +58,7 @@ TARGETS = {
                      WORK / "linux-x86/lib/libroblox.so",
                      "f42ace3b9428b30b4c06d28330937a2470cc13e7321130a5d27a4e29538b9356",
                      "3e498d649421115bdbebaa69f78e2b818d4351d8990db60e232d2aef5b741335",
-                     ROOT / "native/libbasalt-x86_64.so"),
+                     ROOT / "native/libprism-x86_64.so"),
 }
 
 
@@ -104,11 +104,11 @@ def verify_inputs(target: Target = TARGETS["arm64-v8a"]) -> None:
                    for name in shared - dex_names):
                 raise ValueError("patched base changes pinned non-DEX entries")
         startup = base.read("classes2.dex")
-        if b"basalt" not in startup or b"rbxexec" in startup:
+        if b"prism" not in startup or b"rbxexec" in startup:
             raise ValueError("patched base does not load the executor library")
-        if b"BasaltUpdates" not in startup or b"https://discord.gg/JQgHkZKap" not in startup:
-            raise ValueError("patched base does not include the Basalt Discord invite prompt")
-        if b"discord_invite_seen_v1" not in startup or b"basalt_startup" not in startup or b"Open Discord" not in startup:
+        if b"PrismUpdates" not in startup or b"https://discord.gg/JQgHkZKap" not in startup:
+            raise ValueError("patched base does not include the Prism Discord invite prompt")
+        if b"discord_invite_seen_v1" not in startup or b"prism_startup" not in startup or b"Open Discord" not in startup:
             raise ValueError("patched base is missing the persistent one-time invite prompt")
         if b"releases:\nhttps://discord.gg/" in startup:
             raise ValueError("the startup dialog still displays the invite URL in its body")
@@ -213,7 +213,7 @@ def http_network_config(data: bytes) -> bytes:
 
 
 def public_storage_manifest(data: bytes) -> bytes:
-    """Declare the Android 11+ access used by Basalt's explicit Storage action."""
+    """Declare the Android 11+ access used by Prism's explicit Storage action."""
     permission = "android.permission.MANAGE_EXTERNAL_STORAGE"
     chunks = []
     strings = []
@@ -342,7 +342,7 @@ def fuse(output: Path, password_file: Path, legacy_password_file: Path = SIGNING
          target: Target = TARGETS["arm64-v8a"], probe: bool = False, development: bool = False) -> None:
     if not all(p.is_file() for p in (BASE, target.split, target.library, KEYSTORE, LEGACY_KEYSTORE, SIGNING_LINEAGE,
                                      password_file, legacy_password_file, NDK_STRIP)):
-        raise FileNotFoundError(f"build the {target.abi} libbasalt.so and provide the pinned APKs and signing files")
+        raise FileNotFoundError(f"build the {target.abi} libprism.so and provide the pinned APKs and signing files")
     password_file = password_file.resolve()
     legacy_password_file = legacy_password_file.resolve()
     for secret in (password_file, legacy_password_file, KEYSTORE, LEGACY_KEYSTORE, SIGNING_LINEAGE):
@@ -353,25 +353,25 @@ def fuse(output: Path, password_file: Path, legacy_password_file: Path = SIGNING
     verify_inputs(target)
     native = target.library.read_bytes()
     if probe:
-        if (target.abi != "x86_64" or b"BASALT_X86_64_PROBE_ONLY_V1" not in native or
+        if (target.abi != "x86_64" or b"PRISM_X86_64_PROBE_ONLY_V1" not in native or
                 output.parent.resolve() != (WORK / "linux-x86").resolve() or not output.name.endswith("-probe.apk")):
             raise ValueError("x86 probe APKs are restricted to the local, clearly marked linux-x86 directory")
     elif development:
         if output.parent.resolve() != WORK.resolve() or not output.name.endswith("-dev.apk"):
             raise ValueError("development APKs must be named *-dev.apk in the local work directory")
-        if b"BASALT_DEVELOPMENT_BUILD_V1" not in native or b"BASALT_RELEASE_NO_EXTERNAL_COMMANDS_V1" in native:
+        if b"PRISM_DEVELOPMENT_BUILD_V1" not in native or b"PRISM_RELEASE_NO_EXTERNAL_COMMANDS_V1" in native:
             raise ValueError("development APK requires a development native library")
     else:
-        if b"BASALT_RELEASE_NO_EXTERNAL_COMMANDS_V1" not in native or b"BASALT_DEVELOPMENT_BUILD_V1" in native:
+        if b"PRISM_RELEASE_NO_EXTERNAL_COMMANDS_V1" not in native or b"PRISM_DEVELOPMENT_BUILD_V1" in native:
             raise ValueError("refusing to package a development native library as a public release")
         for marker in (b"request-log protocol", b"EXEC_BIN", b"10.0.2.2", b"/out/session.txt", b"_probeMemoryHex"):
             if marker in native:
                 raise ValueError(f"release native library still contains development ingress: {marker!r}")
-    with tempfile.TemporaryDirectory(prefix="basalt-phone-", dir=WORK) as tmp:
+    with tempfile.TemporaryDirectory(prefix="prism-phone-", dir=WORK) as tmp:
         stage = Path(tmp)
         unsigned = stage / "unsigned.apk"
         aligned = stage / "aligned.apk"
-        stripped = stage / "libbasalt.so"
+        stripped = stage / "libprism.so"
         run(NDK_STRIP, "--strip-all", "-o", stripped, target.library)
         with zipfile.ZipFile(BASE) as base, zipfile.ZipFile(target.split) as split, zipfile.ZipFile(unsigned, "w", allowZip64=True) as merged:
             existing = set()
@@ -398,8 +398,8 @@ def fuse(output: Path, password_file: Path, legacy_password_file: Path = SIGNING
                 entry = zipfile.ZipInfo(target.library_name)
                 entry.compress_type = zipfile.ZIP_STORED
                 merged.writestr(entry, stripped.read_bytes())
-            for filename in ("glass-icons.png", "basalt-logo.png"):
-                asset = "assets/content/textures/basalt/" + filename
+            for filename in ("glass-icons.png", "prism-logo.png"):
+                asset = "assets/content/textures/prism/" + filename
                 if asset in existing:
                     raise ValueError(f"duplicate bundled UI asset: {asset}")
                 merged.write(ROOT / "scripts/assets" / filename, asset, compress_type=zipfile.ZIP_DEFLATED)
@@ -411,7 +411,7 @@ def fuse(output: Path, password_file: Path, legacy_password_file: Path = SIGNING
             "--v3-signing-enabled", "true", "--v4-signing-enabled", "false", "--debuggable-apk-permitted", "false",
             "--lineage", SIGNING_LINEAGE, "--rotation-min-sdk-version", "28",
             "--ks", LEGACY_KEYSTORE, "--ks-key-alias", "rbxexec", "--ks-pass", f"file:{legacy_password_file}",
-            "--next-signer", "--ks", KEYSTORE, "--ks-key-alias", "basalt",
+            "--next-signer", "--ks", KEYSTORE, "--ks-key-alias", "prism",
             "--ks-pass", f"file:{password_file}",
             "--out", output, aligned)
         run("zipalign", "-c", "4", output)
@@ -431,14 +431,14 @@ if __name__ == "__main__":
     parser.add_argument("--probe", action="store_true", help="local x86 JNI-loading probe only; never a user build")
     parser.add_argument("--development", action="store_true", help="package a local *-dev.apk with the ADB testing bridge")
     parser.add_argument("--password-file", type=Path,
-                        default=Path(os.environ.get("BASALT_KEY_PASSWORD_FILE", SIGNING_DIR / "basalt-signing-password.txt")))
+                        default=Path(os.environ.get("PRISM_KEY_PASSWORD_FILE", SIGNING_DIR / "prism-signing-password.txt")))
     parser.add_argument("--legacy-password-file", type=Path,
                         default=Path(os.environ.get("RBXEXEC_KEY_PASSWORD_FILE", SIGNING_DIR / "signing-password.txt")))
     args = parser.parse_args()
     target = TARGETS[args.abi]
     if args.probe:
-        target = replace(target, library=WORK / "linux-x86/libbasalt-probe.so")
+        target = replace(target, library=WORK / "linux-x86/libprism-probe.so")
     if args.development:
         if args.probe or args.abi != "arm64-v8a": parser.error("development packaging requires ARM64 without --probe")
-        target = replace(target, library=ROOT / "native/libbasalt-dev.so")
+        target = replace(target, library=ROOT / "native/libprism-dev.so")
     fuse(args.output, args.password_file, args.legacy_password_file, target, args.probe, args.development)

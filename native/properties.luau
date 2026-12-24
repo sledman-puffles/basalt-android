@@ -1,8 +1,8 @@
 return function(env, shared)
-    local overrides = shared.__basalt_property_overrides
+    local overrides = shared.__prism_property_overrides
     if not overrides then
         overrides = setmetatable({}, {__mode="k"})
-        shared.__basalt_property_overrides = overrides
+        shared.__prism_property_overrides = overrides
     end
     local default, sameInstance = env._propertyDefault, env.compareinstances
     local nativeRead = env.gethiddenproperty

@@ -38,7 +38,7 @@ static void* watcher(void* ignored)
 }
 
 __attribute__((constructor(101)))
-static void basalt_linux_preload(void)
+static void prism_linux_preload(void)
 {
     LOGI("Linux preload constructor called");
     pthread_t thread;

@@ -18,7 +18,7 @@ function service.start(code, origin)
             if old.status ~= "running" then table.remove(service.jobs, index); break end
         end
     end
-    local compiled, problem = context.compile(code, "@basalt-" .. job.origin .. "-" .. job.id)
+    local compiled, problem = context.compile(code, "@prism-" .. job.origin .. "-" .. job.id)
     if not compiled then
         job.status, job.error, job.finished = "compile_error", text(problem), os.clock()
         context.reportError("[compile] " .. job.error)

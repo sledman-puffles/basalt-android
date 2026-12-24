@@ -22,7 +22,7 @@ class Hook(ctypes.Structure):
 class Hooks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix="basalt-hook-test-")
+        cls.tmp = tempfile.TemporaryDirectory(prefix="prism-hook-test-")
         stage = Path(cls.tmp.name)
         (stage / "android").mkdir()
         (stage / "android/log.h").write_text("#pragma once\n")
@@ -37,7 +37,7 @@ int __wrap_mprotect(void* p,size_t n,int mode) {
     return __real_mprotect(p,n,mode);
 }
 ''')
-        subprocess.run(["cc", "-std=c11", "-D_GNU_SOURCE", "-DBASALT_DEV_BRIDGE=0",
+        subprocess.run(["cc", "-std=c11", "-D_GNU_SOURCE", "-DPRISM_DEV_BRIDGE=0",
                         "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-I", str(stage),
                         str(ROOT / "native/hook.c"), str(stage / "fault.c"),
                         "-Wl,--wrap=mprotect", "-o", str(stage / "hook.so")], check=True)

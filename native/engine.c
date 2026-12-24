@@ -2,7 +2,7 @@
 #include "build_config.h"
 #include "hook.h"
 
-#ifndef BASALT_LINUX
+#ifndef PRISM_LINUX
 #include <android/log.h>
 #endif
 #include <link.h>
@@ -68,7 +68,7 @@ static int check_entry(uintptr_t offset, uint32_t expected)
     return actual == expected;
 }
 
-#if defined(__aarch64__) && BASALT_ARM_744
+#if defined(__aarch64__) && PRISM_ARM_744
 static _Thread_local const char* submitting_bytecode;
 static _Thread_local size_t submitting_size;
 static struct inline_hook bytecode_gate;
@@ -178,7 +178,7 @@ static int x86_discover_note(struct dl_phdr_info* info, size_t size, void* data)
     return 1;
 }
 
-#ifdef BASALT_LINUX
+#ifdef PRISM_LINUX
 static int x86_note_scan_memory(uintptr_t base);
 /* Nightcap/Mocktail maps libroblox.so with its own ELF loader, so it is not
    present in glibc's dl_iterate_phdr list. Discover it from /proc/self/maps.
@@ -275,7 +275,7 @@ int engine_library_ready(void) {
 int engine_init(void) {
     memset(&g_engine, 0, sizeof(g_engine));
     if (dl_iterate_phdr(discover_library, NULL) != 1 || !g_engine.text_start || !g_engine.text_size) {
-#ifdef BASALT_LINUX
+#ifdef PRISM_LINUX
         uintptr_t base = 0, text = 0;
         size_t size = 0;
         if (!linux_find_libroblox(&base, &text, &size)) {
@@ -293,7 +293,7 @@ int engine_init(void) {
     struct x86_note_state state = {0};
     state.base = g_engine.base;
     int notes_ok = dl_iterate_phdr(x86_discover_note, &state) == 1 && state.count && x86_note_scan(&state);
-#ifdef BASALT_LINUX
+#ifdef PRISM_LINUX
     if (!notes_ok) notes_ok = x86_note_scan_memory(g_engine.base);
 #endif
     if (!notes_ok) {
@@ -357,10 +357,10 @@ int engine_patch_signature_check(void) {
 
 #else /* __aarch64__ */
 
-#if BASALT_ARM_744
+#if PRISM_ARM_744
 #define ARM_ADDR(old_rva, new_rva) (new_rva)
 __attribute__((used, retain)) static const char arm_target_build[] =
-    "BASALT_ARM_ENGINE_2.744.1081_cd14337ff95a497763bf0f2b08d2359314bc663b";
+    "PRISM_ARM_ENGINE_2.744.1081_cd14337ff95a497763bf0f2b08d2359314bc663b";
 #else
 #define ARM_ADDR(old_rva, new_rva) (old_rva)
 #endif
@@ -370,7 +370,7 @@ static int arm_build_id(struct dl_phdr_info* info, size_t size, void* data)
     (void)size;
     if ((uintptr_t)info->dlpi_addr != g_engine.base || !strstr(info->dlpi_name, "libroblox.so"))
         return 0;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     static const uint8_t expected[] = {
         0xcd,0x14,0x33,0x7f,0xf9,0x5a,0x49,0x77,0x63,0xbf,
         0x0f,0x2b,0x08,0xd2,0x35,0x93,0x14,0xbc,0x66,0x3b,
@@ -485,7 +485,7 @@ int engine_init(void)
         !check_entry(ARM_ADDR(0x05705654,0x05872418), 0xD10283FF) || // touch dispatch
         !check_entry(ARM_ADDR(0x025AA9FC,0x0260E370), 0xD10183FF) || // Lua -> Variant
         !check_entry(ARM_ADDR(0x02508268,0x0256BB20), 0xD10283FF) || // signal<Player>
-#if !BASALT_ARM_744
+#if !PRISM_ARM_744
         !check_entry(0x01EC8EA8, 0xA9BF7BFD) || // Variant int manager
 #endif
         !check_entry(ARM_ADDR(0x02B83F38,0x02C129B8), 0xA9BF7BFD) || // Variant int64 manager

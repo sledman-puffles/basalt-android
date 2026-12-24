@@ -9,13 +9,13 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#ifndef BASALT_PRIVATE_WORKSPACE
-#define BASALT_PRIVATE_WORKSPACE "/sdcard/Android/data/com.roblox.client/files/basalt/workspace"
+#ifndef PRISM_PRIVATE_WORKSPACE
+#define PRISM_PRIVATE_WORKSPACE "/sdcard/Android/data/com.roblox.client/files/prism/workspace"
 #endif
-#ifndef BASALT_PUBLIC_ROOT
-#define BASALT_PUBLIC_ROOT "/storage/emulated/0/Basalt"
+#ifndef PRISM_PUBLIC_ROOT
+#define PRISM_PUBLIC_ROOT "/storage/emulated/0/Prism"
 #endif
-#define PUBLIC_WORKSPACE BASALT_PUBLIC_ROOT "/workspace"
+#define PUBLIC_WORKSPACE PRISM_PUBLIC_ROOT "/workspace"
 
 static pthread_mutex_t path_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int public_ready;
@@ -42,7 +42,7 @@ static int copy_file(int source, int destination, const char* name)
     if (fstat(input, &st) || !S_ISREG(st.st_mode))
     { close(input); errno = EINVAL; return -1; }
     char temporary[96];
-    snprintf(temporary, sizeof(temporary), ".basalt-migrate-%ld-%u", (long)getpid(), ++copy_serial);
+    snprintf(temporary, sizeof(temporary), ".prism-migrate-%ld-%u", (long)getpid(), ++copy_serial);
     int output = openat(destination, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (output < 0)
     {
@@ -131,7 +131,7 @@ int workspace_prepare(void)
     pthread_mutex_lock(&path_mutex);
     if (!public_ready)
     {
-        int root = directory(BASALT_PUBLIC_ROOT);
+        int root = directory(PRISM_PUBLIC_ROOT);
         int target = -1;
         if (root >= 0 && (!mkdirat(root, "workspace", 0700) || errno == EEXIST))
             target = openat(root, "workspace", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -139,7 +139,7 @@ int workspace_prepare(void)
         int success = 0;
         if (target >= 0)
         {
-            source = open(BASALT_PRIVATE_WORKSPACE, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            source = open(PRISM_PRIVATE_WORKSPACE, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             success = source >= 0 ? !copy_directory(source, target, 0) : errno == ENOENT;
         }
         if (source >= 0) close(source);
@@ -157,8 +157,8 @@ const char* workspace_directory(void)
     workspace_prepare();
     if (__atomic_load_n(&public_ready, __ATOMIC_ACQUIRE)) return PUBLIC_WORKSPACE;
     // Workspace creation must not depend on the removed diagnostic channel.
-    char parent[sizeof(BASALT_PRIVATE_WORKSPACE)];
-    memcpy(parent, BASALT_PRIVATE_WORKSPACE, sizeof(parent));
+    char parent[sizeof(PRISM_PRIVATE_WORKSPACE)];
+    memcpy(parent, PRISM_PRIVATE_WORKSPACE, sizeof(parent));
     char* separator = strrchr(parent, '/');
     if (separator && separator != parent) {
         *separator = 0;
@@ -168,15 +168,15 @@ const char* workspace_directory(void)
             close(directory_fd);
         }
     }
-    return BASALT_PRIVATE_WORKSPACE;
+    return PRISM_PRIVATE_WORKSPACE;
 }
 
 int workspace_open_root(void)
 {
     workspace_prepare();
     if (!__atomic_load_n(&public_ready, __ATOMIC_ACQUIRE))
-        return open(BASALT_PRIVATE_WORKSPACE, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    int parent = open(BASALT_PUBLIC_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        return open(PRISM_PRIVATE_WORKSPACE, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int parent = open(PRISM_PUBLIC_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (parent < 0) return -1;
     int root = openat(parent, "workspace", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     int code = errno;

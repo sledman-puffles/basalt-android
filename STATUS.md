@@ -10,10 +10,10 @@
 | Sober engine detection and hooks | Verified; libroblox is found in an anonymous memfd by build ID. |
 | Sober command execution | Not verified. Sober has anti-tamper; treat it as experimental and use Nightcap. |
 | VM change and recapture | Implemented, not verified in-game. |
-| Custom Linux client | `linux/basalt` verified for launch, stop, status, exec (scheduled and direct), errors, autoexec, workspace, and the external mode switch. |
-| External mode (injected) | Full support. External ptrace injection without preload is verified on Nightcap: CLI launch, session, both hooks, readiness, scheduled script (`return 21*2` -> 42), and `identifyexecutor()` -> `Decode` worked. The sudo/pkexec fallback is implemented but was not exercised because direct ptrace worked and sudo needs a password here. |
-| Internal mode (preload) | Limited support: verified direct commands and one-hook startup. Scheduled mode and workspace APIs are disabled. Not tested against detection. |
-| Desktop window | `linux/basalt gui` opens outside Roblox with backend and mode controls, editor, Run, and output. Layout viewed; buttons use the verified CLI. |
+| Custom Linux client | `linux/prism` verified for launch, stop, status, exec (scheduled and direct), errors, autoexec, workspace, and the internal/external mode switch. |
+| External mode (injected) | Limited support verified on Nightcap: CLI launch with ptrace injection, session mode=external with schedule=0, direct script (`return 10+32` -> 42), `identifyexecutor`/`writefile` rejected as nil, a manual scheduled command rejected with `scheduled mode is disabled in external mode`, and autoexec did not run. The `sudo`/`pkexec` fallback is implemented but was not exercised. |
+| Internal mode (preload) | Full support and default verified on the Nightcap login screen: CLI launch with mode=internal and schedule=1, scheduled script 42, `identifyexecutor()` -> `Decode`, `loadstring` 42, `writefile`/`readfile` ok, direct script 7, and autoexec ran. Not tested against detection. |
+| Desktop window (Prism) | `linux/prism gui` opens Prism, a Synapse X-style dark window with custom title bar, script tabs, syntax-colored editor, Scripts sidebar, bottom action row, output drawer, and Prism Options/Open/Save dialogs. Viewed at 900x540; tab open/switch/close, autoexec listing, Open/Save file flows, Options/backends/mode, About, output drawer, roll-up, busy guards, and a read-only `status` refresh checked. Launch and Execute were not run against a live client in this pass. The default mode and mode description were later flipped to internal full/external limited; `py_compile` and a hidden-window mode default/text check passed, but the dialog was not re-viewed. |
 
 ## Android (Roblox 2.744.1081, ARM64)
 

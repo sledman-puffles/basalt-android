@@ -1,5 +1,5 @@
-#define BASALT_PRIVATE_WORKSPACE "private"
-#define BASALT_PUBLIC_ROOT "public"
+#define PRISM_PRIVATE_WORKSPACE "private"
+#define PRISM_PUBLIC_ROOT "public"
 #include "../native/workspace_paths.c"
 #include <assert.h>
 #include <stdlib.h>
@@ -21,7 +21,7 @@ static void matches_file(const char* path, const char* expected)
 }
 int main(void)
 {
-    char temporary[] = "/tmp/opencode/basalt-workspace-XXXXXX";
+    char temporary[] = "/tmp/opencode/prism-workspace-XXXXXX";
     assert(mkdtemp(temporary) && !chdir(temporary));
     assert(!mkdir("private", 0700));
     assert(!mkdir("private/nested", 0700));

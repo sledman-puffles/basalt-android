@@ -25,7 +25,7 @@ int main(int argc, char** argv)
 
     lua_State* L = luaL_newstate();
     luaL_openlibs(L);
-    int status = luau_load(L, "=basalt", bytes, size, 0);
+    int status = luau_load(L, "=prism", bytes, size, 0);
     printf("load=%d top=%d TValue=%zu Proto=%zu Closure=%zu\n", status, lua_gettop(L), sizeof(TValue), sizeof(Proto), sizeof(Closure));
     if (status == 0)
     {

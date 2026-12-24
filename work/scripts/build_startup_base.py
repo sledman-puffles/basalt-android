@@ -11,13 +11,13 @@ from build_phone_apk import signature_metadata
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "work"
-REFERENCE = WORK / "base_basalt_invite_required_signed.apk"
-CLASSES = [Path("com/roblox/client/startup/BasaltUpdates.smali"), Path("com/roblox/client/game/b.smali"),
+REFERENCE = WORK / "base_prism_invite_required_signed.apk"
+CLASSES = [Path("com/roblox/client/startup/PrismUpdates.smali"), Path("com/roblox/client/game/b.smali"),
            Path("com/roblox/client/RbxKeyboard.smali"), Path("com/roblox/client/game/b$d$a.smali")]
-ADDED_CLASSES = [Path("com/roblox/client/startup/BasaltHttp.smali"), Path("com/roblox/client/startup/BasaltEditorInput.smali"),
-                 Path("com/roblox/client/startup/BasaltWorkspaceAccess.smali"), Path("com/roblox/client/startup/BasaltInputSimulation.smali"),
-                 Path("com/roblox/client/startup/BasaltInputSimulation$Event.smali"), Path("com/roblox/client/startup/BasaltHttp$SocketState.smali"),
-                 Path("com/roblox/client/startup/BasaltHttp$1.smali")]
+ADDED_CLASSES = [Path("com/roblox/client/startup/PrismHttp.smali"), Path("com/roblox/client/startup/PrismEditorInput.smali"),
+                 Path("com/roblox/client/startup/PrismWorkspaceAccess.smali"), Path("com/roblox/client/startup/PrismInputSimulation.smali"),
+                 Path("com/roblox/client/startup/PrismInputSimulation$Event.smali"), Path("com/roblox/client/startup/PrismHttp$SocketState.smali"),
+                 Path("com/roblox/client/startup/PrismHttp$1.smali")]
 
 
 def build(output, reference=REFERENCE, helpers_only=False, editor_code_limit=False):
@@ -62,7 +62,7 @@ def build(output, reference=REFERENCE, helpers_only=False, editor_code_limit=Fal
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=WORK / "base_basalt_release_100.apk")
+    parser.add_argument("--output", type=Path, default=WORK / "base_prism_release_100.apk")
     parser.add_argument("--reference", type=Path, default=REFERENCE)
     parser.add_argument("--helpers-only", action="store_true", help="update helpers in an existing patched base, preserving startup/input classes")
     parser.add_argument("--editor-code-limit", action="store_true", help="apply the 8 MiB editor source input limit")

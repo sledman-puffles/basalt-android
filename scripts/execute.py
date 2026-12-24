@@ -17,8 +17,8 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "native"
-ADB = os.environ.get("BASALT_ADB", "/mnt/c/Program Files/BlueStacks_nxt/HD-Adb.exe")
-DEVICE = os.environ.get("BASALT_DEVICE", os.environ.get("ANDROID_SERIAL", ""))
+ADB = os.environ.get("PRISM_ADB", "/mnt/c/Program Files/BlueStacks_nxt/HD-Adb.exe")
+DEVICE = os.environ.get("PRISM_DEVICE", os.environ.get("ANDROID_SERIAL", ""))
 ROOT_ADB = None
 CHANNEL = os.environ.get("DECODE_CHANNEL", "/sdcard/Android/data/com.roblox.client/files/decode")
 FINISHED = re.compile(r"^protected execution status=(\d+)$", re.MULTILINE)
@@ -176,7 +176,7 @@ def main() -> int:
     baseline = executor_log()
     v2 = uses_request_logs(session, baseline)
 
-    with tempfile.TemporaryDirectory(prefix="basalt-") as folder:
+    with tempfile.TemporaryDirectory(prefix="prism-") as folder:
         command = Path(folder) / "command.cmd"
         options = (["inspect"] if args.inspect else ["schedule"] if scheduled else []) + [f"--opt={args.opt}", f"--debug={args.debug}", f"--type={args.type}"]
         if "loader=engine-native" in session:

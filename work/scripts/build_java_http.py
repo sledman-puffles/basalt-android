@@ -41,20 +41,20 @@ def build(destination, dependencies):
     for jar in [*jars, dependencies / "r8.jar"]:
         if not jar.is_file():
             raise FileNotFoundError(jar)
-    with tempfile.TemporaryDirectory(prefix="basalt-http-java-") as directory:
+    with tempfile.TemporaryDirectory(prefix="prism-http-java-") as directory:
         stage = Path(directory)
         classes, dex = stage / "classes", stage / "dex"
         classes.mkdir()
         dex.mkdir()
         subprocess.run(["javac", "--release", "8", "-g:none", "-cp", os.pathsep.join(map(str, jars)),
-                        "-d", str(classes), str(ROOT / "native/android/BasaltHttp.java")], check=True)
+                        "-d", str(classes), str(ROOT / "native/android/PrismHttp.java")], check=True)
         subprocess.run(["java", "-cp", str(dependencies / "r8.jar"), "com.android.tools.r8.D8", "--min-api", "28",
                         "--lib", str(jars[0]), "--output", str(dex),
                         *map(str, sorted(classes.rglob("*.class")))], check=True)
         subprocess.run(["baksmali", "disassemble", "--api", "28", "--output", str(stage / "smali"),
                         str(dex / "classes.dex")], check=True)
         destination.mkdir(parents=True, exist_ok=True)
-        for source in (stage / "smali/com/roblox/client/startup").glob("BasaltHttp*.smali"):
+        for source in (stage / "smali/com/roblox/client/startup").glob("PrismHttp*.smali"):
             (destination / source.name).write_bytes(source.read_bytes())
 
 

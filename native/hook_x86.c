@@ -1,4 +1,4 @@
-// Basalt x86_64 inline hook engine for native 2.744.1081 emulator builds.
+// Prism x86_64 inline hook engine for native 2.744.1081 emulator builds.
 #include "hook.h"
 #include "build_config.h"
 #include <sys/mman.h>
@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
-#ifndef BASALT_LINUX
+#ifndef PRISM_LINUX
 #include <android/log.h>
 #endif
 

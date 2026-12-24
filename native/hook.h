@@ -1,4 +1,4 @@
-// Basalt inline hook engine for arm64. Flushes the full instruction cache.
+// Prism inline hook engine for arm64. Flushes the full instruction cache.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

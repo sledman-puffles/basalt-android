@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a local ARM64 Basalt development APK from the pinned Roblox 2.743.1136 APK."""
+"""Build a local ARM64 Prism development APK from the pinned Roblox 2.743.1136 APK."""
 from __future__ import annotations
 
 import argparse
@@ -21,11 +21,11 @@ EXPECTED_SOURCE_SHA256 = "6ee6bc94f503027f670034579fd7cb1f5a710b4016cb65645ba8ab
 EXPECTED_ENGINE_BUILD_ID = bytes.fromhex("4a916f58386d0c329a1202bfc4df0c392e869487")
 HELPERS = WORK / "base_decoded/smali_classes2/com/roblox/client/startup"
 STARTUP = Path("com/roblox/client/startup/a.smali")
-LIBRARY_NAME = "lib/arm64-v8a/libbasalt.so"
+LIBRARY_NAME = "lib/arm64-v8a/libprism.so"
 
 
 def public_storage_manifest(data: bytes) -> bytes:
-    spec = importlib.util.spec_from_file_location("basalt_phone_builder", Path(__file__).with_name("build_phone_apk.py"))
+    spec = importlib.util.spec_from_file_location("prism_phone_builder", Path(__file__).with_name("build_phone_apk.py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -55,12 +55,12 @@ def signing_credentials() -> tuple[Path, dict[str, str]]:
             stream.write(secrets.token_urlsafe(32))
     if password_file.stat().st_mode & 0o077:
         raise PermissionError(f"signing password is accessible by other users: {password_file}")
-    environment = {**os.environ, "BASALT_743_DEV_PASSWORD": password_file.read_text().strip()}
+    environment = {**os.environ, "PRISM_743_DEV_PASSWORD": password_file.read_text().strip()}
     if not keystore.exists():
-        run("keytool", "-genkeypair", "-keystore", keystore, "-alias", "basalt743dev",
+        run("keytool", "-genkeypair", "-keystore", keystore, "-alias", "prism743dev",
             "-keyalg", "RSA", "-keysize", "3072", "-validity", "10000",
-            "-storepass:env", "BASALT_743_DEV_PASSWORD", "-keypass:env", "BASALT_743_DEV_PASSWORD",
-            "-dname", "CN=Basalt local development, O=Basalt, C=AU", env=environment)
+            "-storepass:env", "PRISM_743_DEV_PASSWORD", "-keypass:env", "PRISM_743_DEV_PASSWORD",
+            "-dname", "CN=Prism local development, O=Prism, C=AU", env=environment)
         os.chmod(keystore, 0o600)
     return keystore, environment
 
@@ -79,7 +79,7 @@ def build(source: Path, library: Path, output: Path, *,
           abi: str = "arm64-v8a", engine_split: Path | None = None,
           source_sha256: str = EXPECTED_SOURCE_SHA256,
           engine_build_id: bytes = EXPECTED_ENGINE_BUILD_ID,
-          soname: str = "basalt", texture_dir: str = "basalt",
+          soname: str = "prism", texture_dir: str = "prism",
             startup_prompts: bool = True, show_startup_dialogs: bool = True,
             scoped_editor_limit: bool = False) -> None:
     if abi not in ("arm64-v8a", "x86_64"):
@@ -103,7 +103,7 @@ def build(source: Path, library: Path, output: Path, *,
             raise ValueError("APK contains an unexpected engine build ID")
         if library_name in apk.namelist():
             raise ValueError("input APK already contains the executor library")
-        with tempfile.TemporaryDirectory(prefix="basalt743-", dir=WORK) as temp:
+        with tempfile.TemporaryDirectory(prefix="prism743-", dir=WORK) as temp:
             stage = Path(temp)
             original = stage / "classes2.dex"
             original.write_bytes(apk.read("classes2.dex"))
@@ -120,9 +120,9 @@ def build(source: Path, library: Path, output: Path, *,
                 if body.count(method) != 1 or segment.count(anchor) != 1:
                     raise ValueError("2.744 keyboard input limit layout changed")
                 segment = segment.replace(anchor,
-                    "    invoke-static {p5}, Lcom/roblox/client/game/b;->basaltEditorLimit(Lcom/roblox/engine/jni/model/NativeTextBoxInfo;)I\n\n"
+                    "    invoke-static {p5}, Lcom/roblox/client/game/b;->prismEditorLimit(Lcom/roblox/engine/jni/model/NativeTextBoxInfo;)I\n\n"
                     "    move-result v2\n\n    invoke-direct {v1, v2}, Landroid/text/InputFilter$LengthFilter;-><init>(I)V")
-                helper = """.method private static basaltEditorLimit(Lcom/roblox/engine/jni/model/NativeTextBoxInfo;)I
+                helper = """.method private static prismEditorLimit(Lcom/roblox/engine/jni/model/NativeTextBoxInfo;)I
     .registers 3
     if-eqz p0, :standard_limit
     iget-boolean v0, p0, Lcom/roblox/engine/jni/model/NativeTextBoxInfo;->multiline:Z
@@ -149,10 +149,10 @@ def build(source: Path, library: Path, output: Path, *,
                 raise ValueError("startup library load is not unique in the target DEX")
             content = content.replace(anchor, anchor + "\n\n    const-string v1, \"" + soname + "\"\n\n" + anchor, 1)
             startup.write_text(content)
-            helper_files = sorted(HELPERS.glob("Basalt*.smali"))
+            helper_files = sorted(HELPERS.glob("Prism*.smali"))
             if not startup_prompts:
                 helper_files = [file for file in helper_files
-                                if file.name.startswith("BasaltHttp")]
+                                if file.name.startswith("PrismHttp")]
             if len(helper_files) < (9 if startup_prompts else 3):
                 raise ValueError("Android helper smali sources are incomplete")
             for helper in helper_files:
@@ -163,18 +163,18 @@ def build(source: Path, library: Path, output: Path, *,
             if startup_prompts and show_startup_dialogs:
                 # Restore the previous release's startup prompts: the shared
                 # workspace explanation, then the Discord update notice.
-                updates = smali / STARTUP.parent / "BasaltUpdates.smali"
+                updates = smali / STARTUP.parent / "PrismUpdates.smali"
                 body = updates.read_text()
-                guard = "    sget-boolean v0, Lcom/roblox/client/startup/BasaltUpdates;->shownThisProcess:Z"
-                if "BasaltWorkspaceAccess;->showOnce" not in body:
+                guard = "    sget-boolean v0, Lcom/roblox/client/startup/PrismUpdates;->shownThisProcess:Z"
+                if "PrismWorkspaceAccess;->showOnce" not in body:
                     if body.count(guard) != 1:
-                        raise ValueError("unexpected BasaltUpdates showOnce layout")
+                        raise ValueError("unexpected PrismUpdates showOnce layout")
                     body = body.replace(guard,
-                        "    invoke-static {p0}, Lcom/roblox/client/startup/BasaltWorkspaceAccess;->showOnce(Landroid/app/Activity;)Z\n\n"
+                        "    invoke-static {p0}, Lcom/roblox/client/startup/PrismWorkspaceAccess;->showOnce(Landroid/app/Activity;)Z\n\n"
                         "    move-result v0\n\n"
                         "    if-nez v0, :done\n\n" + guard, 1)
                     updates.write_text(body)
-                call = "    invoke-static {p0}, Lcom/roblox/client/startup/BasaltUpdates;->showOnce(Landroid/app/Activity;)V"
+                call = "    invoke-static {p0}, Lcom/roblox/client/startup/PrismUpdates;->showOnce(Landroid/app/Activity;)V"
                 # The home screen and in-experience view run in ActivityNativeMain on
                 # 2.743; the previous release hooked both activities.
                 for relative, resume in (
@@ -204,7 +204,7 @@ def build(source: Path, library: Path, output: Path, *,
                         continue
                     merged.writestr(entry, patched.read_bytes() if name == "classes2.dex" else apk.read(name))
                 merged.write(library, library_name, compress_type=zipfile.ZIP_DEFLATED)
-                for asset_name in (("glass-icons.png", "basalt-logo.png") if startup_prompts else ()):
+                for asset_name in (("glass-icons.png", "prism-logo.png") if startup_prompts else ()):
                     merged.write(ROOT / "scripts/assets" / asset_name,
                                  "assets/content/textures/" + texture_dir + "/" + asset_name,
                                  compress_type=zipfile.ZIP_DEFLATED)
@@ -214,8 +214,8 @@ def build(source: Path, library: Path, output: Path, *,
             output.parent.mkdir(parents=True, exist_ok=True)
             run("apksigner", "sign", "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
                 "--v3-signing-enabled", "true", "--v4-signing-enabled", "false", "--ks", keystore,
-                "--ks-key-alias", "basalt743dev", "--ks-pass", "env:BASALT_743_DEV_PASSWORD",
-                "--key-pass", "env:BASALT_743_DEV_PASSWORD", "--out", output, aligned, env=environment)
+                "--ks-key-alias", "prism743dev", "--ks-pass", "env:PRISM_743_DEV_PASSWORD",
+                "--key-pass", "env:PRISM_743_DEV_PASSWORD", "--out", output, aligned, env=environment)
     run("zipalign", "-c", "4", output)
     run("apksigner", "verify", "--verbose", output)
     print(f"Built {output} (SHA-256 {digest(output)})")
@@ -224,7 +224,7 @@ def build(source: Path, library: Path, output: Path, *,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--library", type=Path, default=ROOT / "native/libbasalt.so")
-    parser.add_argument("--output", type=Path, default=WORK / "743/Basalt-2.743.1136-r6-dev.apk")
+    parser.add_argument("--library", type=Path, default=ROOT / "native/libprism.so")
+    parser.add_argument("--output", type=Path, default=WORK / "743/Prism-2.743.1136-r6-dev.apk")
     args = parser.parse_args()
     build(args.source, args.library, args.output)

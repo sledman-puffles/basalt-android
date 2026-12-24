@@ -30,14 +30,14 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-#if BASALT_DEV_BRIDGE
-__attribute__((used, retain)) static const char build_mode[] = "BASALT_DEVELOPMENT_BUILD_V1";
+#if PRISM_DEV_BRIDGE
+__attribute__((used, retain)) static const char build_mode[] = "PRISM_DEVELOPMENT_BUILD_V1";
 #else
-__attribute__((used, retain)) static const char build_mode[] = "BASALT_RELEASE_NO_EXTERNAL_COMMANDS_V1";
+__attribute__((used, retain)) static const char build_mode[] = "PRISM_RELEASE_NO_EXTERNAL_COMMANDS_V1";
 #endif
 
-#if BASALT_DEV_BRIDGE
-#define CHANNEL_DIR "/sdcard/Android/data/com.roblox.client/files/basalt"
+#if PRISM_DEV_BRIDGE
+#define CHANNEL_DIR "/sdcard/Android/data/com.roblox.client/files/prism"
 #define IN_DIR CHANNEL_DIR "/in"
 #define OUT_DIR CHANNEL_DIR "/out"
 
@@ -118,7 +118,7 @@ int executor_actor_poll(uint32_t id, int* status, char* error, size_t capacity, 
     pthread_mutex_unlock(&actor_mutex);
     return 1;
 }
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static struct pending_command queue[16];
 static size_t queue_length = 0;
 static char current_request[80];
@@ -193,7 +193,7 @@ static const uint64_t* trusted_capability_value(uint64_t value)
     return &trusted_capability_entries[trusted_capability_count++].value;
 }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static void report_for(const char* request, const char* text)
 {
     pthread_mutex_lock(&log_mutex);
@@ -265,7 +265,7 @@ static int protected_call(void* L, int nargs, int nresults)
     return g_engine.luaD_pcall(L, dispatch_call, &ctx, oldtop, 0);
 }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static void probe_callback(void* L, void* context)
 {
     (void)L;
@@ -306,7 +306,7 @@ static void probe_native_call(void* L)
     uint8_t* original_top = *(uint8_t**)((uint8_t*)L + VM_L_TOP);
     int before = g_engine.lua_gettop(L);
     report("creating native closure");
-    g_engine.lua_pushcclosurek(L, native_noop, "basalt_call_probe", 0, NULL);
+    g_engine.lua_pushcclosurek(L, native_noop, "prism_call_probe", 0, NULL);
     int after = g_engine.lua_gettop(L);
     char message[100];
     snprintf(message, sizeof(message), "native closure stack %d->%d", before, after);
@@ -336,7 +336,7 @@ static void restore_stack_top(uint8_t* state, size_t original_stack_offset)
     *(uint8_t**)(state + VM_L_TOP) = stack + original_stack_offset;
 }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static void report_vm_error_for(void* L, const char* phase, const char* request)
 {
     uintptr_t top = 0, error = 0;
@@ -530,7 +530,7 @@ int executor_prepare_closure(void* L)
     return capabilities && prepare_loaded_closure(L, capabilities);
 }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static const RuntimeValue* callback_upvalue(void* L);
 static RuntimeValue* value_base(void* L);
 static int scheduled_done_744(void* L)
@@ -553,7 +553,7 @@ static int scheduled_done_744(void* L)
 }
 static int scheduled_done(void* L)
 {
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     const RuntimeValue* token = callback_upvalue(L);
     uint32_t length=0;
     if (!token || token->tag!=6 || !token->value ||
@@ -616,7 +616,7 @@ static int raw_string_equal(uintptr_t tstring, const char* name, size_t length)
 static RuntimeValue raw_table_get(uintptr_t table, const char* name)
 {
     size_t length = strlen(name);
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     static unsigned table_probes;
     unsigned probe = !strcmp(name,"game") ? __atomic_fetch_add(&table_probes,1,__ATOMIC_RELAXED) : UINT_MAX;
 #endif
@@ -624,12 +624,12 @@ static RuntimeValue raw_table_get(uintptr_t table, const char* name)
     {
         uintptr_t node = 0;
         unsigned max_nodes = 1024;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         uint8_t log_size = 0;
         if (read_vm(table + 6, &log_size, 1) && log_size <= 10)
             max_nodes = 1u << log_size;
 #endif
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
         if (probe < 4) {
             uint8_t header[48] = {0};
             read_vm(table,header,sizeof(header));
@@ -645,7 +645,7 @@ static RuntimeValue raw_table_get(uintptr_t table, const char* name)
             RuntimeValue value = {0}, key = {0};
             if (!read_vm(node + i * 32 + 16, &key, sizeof(key))) break;      // LuaNode: val(16) then key(16)
             if (!read_vm(node + i * 32, &value, sizeof(value))) break;
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
             if (probe < 2 && depth < 2 && i < 8)
                 LOGI("744 node index=%u node=%p keytag=%u key=%p valtag=%u val=%p",i,(void*)node,key.tag,(void*)key.value,value.tag,(void*)value.value);
             if (probe < 1 && depth < 2 && i < 64 && (key.tag & 15u) == 6 && key.value) {
@@ -658,13 +658,13 @@ static RuntimeValue raw_table_get(uintptr_t table, const char* name)
 #endif
             if ((key.tag & 15u) == 6 && key.value && raw_string_equal(key.value, name, length))
                 return value;
-#if !BASALT_ARM_744
+#if !PRISM_ARM_744
             if (key.tag == 0 && value.tag == 0 && i > 8) break;              // old empty-tail heuristic
 #endif
         }
         uintptr_t metatable = 0;
         if (!read_vm(table + VM_TABLE_METATABLE, &metatable, 8) || !metatable) break;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         /* The script environment inherits from its metatable's __index table.
            Scanning the metatable as if it were the environment misses game. */
         uint8_t mt_log_size = 0;
@@ -711,8 +711,8 @@ static RuntimeValue raw_active_lookup(void* L, const char* name)
 
 static void boot_trace(const char* text)
 {
-#if BASALT_DEV_BRIDGE
-    FILE* out = fopen("/sdcard/Android/data/com.roblox.client/files/basalt-boot.txt", "a");
+#if PRISM_DEV_BRIDGE
+    FILE* out = fopen("/sdcard/Android/data/com.roblox.client/files/prism-boot.txt", "a");
     if (out) { fprintf(out, "%s\n", text); fclose(out); }
 #else
     (void)text;
@@ -757,12 +757,12 @@ static void* new_executor_thread(void* parent)
     if (!read_vm(global + VM_GLOBAL_MAINTHREAD, &main, sizeof(main)) || !main ||
         !read_vm(main + VM_L_GLOBAL, &owner, sizeof(owner)) || owner != global)
     { report("executor main VM thread is unavailable"); return NULL; }
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     { char line[160]; snprintf(line,sizeof(line),"744 child root parent=%p global=%p main=%p owner=%p",parent,(void*)global,(void*)main,(void*)owner); report(line); }
 #endif
     if (!g_engine.check_stack(parent, 1))
     { report("executor parent stack limit"); return NULL; }
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     /* The old cross-main-thread root transfer is incompatible with the new
        call frame layout. Use the current game script's VM as the child owner. */
     void* child = g_engine.lua_newthread(parent);
@@ -796,7 +796,7 @@ static void* new_executor_thread(void* parent)
         report("executor capability inheritance failed");
         return NULL;
     }
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     { uintptr_t child_global = 0; read_vm((uintptr_t)context.child+VM_L_GLOBAL,&child_global,8);
       char line[160]; snprintf(line,sizeof(line),"744 child=%p global=%p expected=%p",context.child,(void*)child_global,(void*)global); report(line); }
 #endif
@@ -808,12 +808,12 @@ static void* new_executor_thread(void* parent)
 static void* make_environment(void* L, void* game_thread)
 {
     uintptr_t global = *(uintptr_t*)((uint8_t*)L + VM_L_GLOBAL);
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     { uintptr_t parent_global=0, intern=0; read_vm((uintptr_t)game_thread+VM_L_GLOBAL,&parent_global,8); read_vm(global,&intern,8);
       char line[190]; snprintf(line,sizeof(line),"744 environment start child=%p parent=%p global=%p parentglobal=%p global0=%p",L,game_thread,(void*)global,(void*)parent_global,(void*)intern); report(line); }
 #endif
     void* registry = NULL; /* 743 registry pending */
-    const char* registry_key = "__basalt_shared_v3";
+    const char* registry_key = "__prism_shared_v3";
     RuntimeValue key = {.value=(uintptr_t)g_engine.new_string(L, registry_key, strlen(registry_key)), .tag=6};
     const RuntimeValue* found = registry ? g_engine.table_get(registry, &key) : NULL;
     void* shared = (found && found->tag == 7) ? (void*)found->value : NULL;
@@ -835,7 +835,7 @@ static void* make_environment(void* L, void* game_thread)
         table_write(L, shared, "shared", (RuntimeValue){.value=(uintptr_t)g_engine.new_table(L, 0, 0), .tag=7});
         RuntimeValue game = active_script_lookup(game_thread, "game");
         if (game.tag == 9) table_write(L, shared, "game", game);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
         RuntimeValue debug = environment_lookup(L, original, "debug");
         LOGI("742 executor environment: main=%p inherited=%p debug_tag=%u game_tag=%u",
              (void*)main, original, debug.tag, game.tag);
@@ -855,7 +855,7 @@ static void* make_environment(void* L, void* game_thread)
 
 static const RuntimeValue* callback_upvalue(void* L)
 {
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     uintptr_t closure = value_base(L)[-1].value;
     return (const RuntimeValue*)(closure + 0x30);
 #else
@@ -866,7 +866,7 @@ static const RuntimeValue* callback_upvalue(void* L)
 #endif
 }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static int script_emit(void* L)
 {
     const RuntimeValue* id = callback_upvalue(L);
@@ -925,7 +925,7 @@ static int script_loadstring(void* L)
     void* oldenv = *(void**)((uint8_t*)L + VM_L_ENV);
     if (up->tag == 7) *(void**)((uint8_t*)L + VM_L_ENV) = (void*)up->value;
     int status = bytecode_load(L, name, (uint8_t*)bytes, size, capabilities);
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     if (!status && !prepare_loaded_closure(L, capabilities)) status = 1;
 #endif
     *(void**)((uint8_t*)L + VM_L_ENV) = oldenv;
@@ -937,11 +937,11 @@ static int script_loadstring(void* L)
     return 2;
 }
 
-#if BASALT_DEV_BRIDGE && BASALT_SCHEDULER_ENABLED
+#if PRISM_DEV_BRIDGE && PRISM_SCHEDULER_ENABLED
 static void schedule_on_child(void* parent, void* data)
 {
     struct schedule_context* ctx = data;
-#if BASALT_ARM_744 && !BASALT_ARM_744_FULL
+#if PRISM_ARM_744 && !PRISM_ARM_744_FULL
     /* Bootstrap on the current live game VM; task.defer creates a real
        yielding coroutine. The old cross-main-thread child and manual proto
        constructor use layouts from another build and are not usable here. */
@@ -954,7 +954,7 @@ static const char runner_source[] =
     if (!runner || !length || !runner[0]) {
         free(runner); report("744 runner compile failed"); command_status = 1; return;
     }
-    int status = engine_load_submitted(parent, "=basalt.runner", runner, length, 0);
+    int status = engine_load_submitted(parent, "=prism.runner", runner, length, 0);
     free(runner);
     uint64_t mask = g_engine.effective_capabilities(parent);
     const uint64_t* capabilities = capability_value(mask);
@@ -972,7 +972,7 @@ static const char runner_source[] =
         int prepared = prepare_loaded_closure(parent, capabilities);
         char line[100]; snprintf(line,sizeof(line),"744 source proto=%d",prepared); report(line);
     }
-    g_engine.lua_pushcclosurek(parent, scheduled_done_744, "basalt_done", 0, NULL);
+    g_engine.lua_pushcclosurek(parent, scheduled_done_744, "prism_done", 0, NULL);
     g_engine.lua_pushstring(parent, current_request);
     status = protected_call(parent, 3, 0);
     if (status) { report_vm_error(parent, "744 dispatch"); command_status = status; return; }
@@ -1000,12 +1000,12 @@ static const char runner_source[] =
     register_workspace(L, *(void**)((uint8_t*)L + VM_L_ENV));
     register_http_bridge(L, *(void**)((uint8_t*)L + VM_L_ENV));
     register_vm_api(L, *(void**)((uint8_t*)L + VM_L_ENV));
-#if BASALT_ARM_744 && BASALT_DEV_BRIDGE && BASALT_ARM_744_FULL
+#if PRISM_ARM_744 && PRISM_DEV_BRIDGE && PRISM_ARM_744_FULL
     register_editor_ui_api(L, *(void**)((uint8_t*)L + VM_L_ENV));
 #endif
     const uint64_t* trusted = trusted_capability_value(effective);
     if (!trusted) { report("trusted capability storage exhausted"); command_status = 1; return; }
-    int status = load_embedded_bytecode(L, "=basalt.scheduler", EMBEDDED_SCHEDULER, trusted);
+    int status = load_embedded_bytecode(L, "=prism.scheduler", EMBEDDED_SCHEDULER, trusted);
     int proto_ready = !status && prepare_loaded_closure(L, trusted);
     if (status != 0 || !proto_ready)
     {
@@ -1030,9 +1030,9 @@ static const char runner_source[] =
         return;
     }
     g_engine.lua_pushstring(L, current_request);
-    g_engine.lua_pushcclosurek(L, scheduled_done, "basalt_done", 1, NULL);
+    g_engine.lua_pushcclosurek(L, scheduled_done, "prism_done", 1, NULL);
     g_engine.lua_pushstring(L, current_request);
-    g_engine.lua_pushcclosurek(L, script_emit, "basalt_output", 1, NULL);
+    g_engine.lua_pushcclosurek(L, script_emit, "prism_output", 1, NULL);
     push_value(L, (RuntimeValue){.value=(uintptr_t)*(void**)((uint8_t*)L + VM_L_ENV), .tag=7});
     g_engine.lua_pushcclosurek(L, script_loadstring, "loadstring", 1, NULL);
     push_value(L, (RuntimeValue){.value=(uintptr_t)shared, .tag=7});
@@ -1054,7 +1054,7 @@ static void schedule_editor(void* L, void* data)
     boot_trace("schedule_editor enter");
     void* thread = new_executor_thread(L);
     if (!thread) { boot_trace("no thread"); return; }
-#if !BASALT_ARM_744
+#if !PRISM_ARM_744
     *(void**)((uint8_t*)thread + 8) = *(void**)((uint8_t*)L + 8);  /* 743: inherit parent ctx wrapper */
 #endif
     boot_trace("thread created");
@@ -1078,20 +1078,20 @@ static void schedule_editor(void* L, void* data)
     report("TRACE: vm api registered");
     register_editor_ui_api(thread, env);
     report("TRACE: ui api registered");
-#if BASALT_DEV_BRIDGE
-    table_write(thread, env, "_basaltEditorDiagnostics", (RuntimeValue){.value=1,.tag=1});
+#if PRISM_DEV_BRIDGE
+    table_write(thread, env, "_prismEditorDiagnostics", (RuntimeValue){.value=1,.tag=1});
 #endif
     const uint64_t* trusted = trusted_capability_value(capabilities_value);
     if (!trusted) { report("editor bootstrap: trusted capability storage exhausted"); return; }
     boot_trace("loading scheduler");
-    int scheduler_load = load_embedded_bytecode(thread, "=basalt.scheduler", EMBEDDED_SCHEDULER, trusted);
+    int scheduler_load = load_embedded_bytecode(thread, "=prism.scheduler", EMBEDDED_SCHEDULER, trusted);
     if (scheduler_load) boot_trace("scheduler bytecode load failed");
     int scheduler_prepare = !scheduler_load && !prepare_loaded_closure(thread, trusted);
     if (scheduler_prepare) boot_trace("scheduler closure prepare failed");
     int scheduler_call = !scheduler_load && !scheduler_prepare && protected_call(thread, 0, 1);
     if (scheduler_call) boot_trace("scheduler closure call failed");
     int editor_load = !scheduler_load && !scheduler_prepare && !scheduler_call &&
-        load_embedded_bytecode(thread, "@basalt/editor", EMBEDDED_EDITOR, capabilities);
+        load_embedded_bytecode(thread, "@prism/editor", EMBEDDED_EDITOR, capabilities);
     if (editor_load) boot_trace("editor bytecode load failed");
     int editor_prepare = !scheduler_load && !scheduler_prepare && !scheduler_call && !editor_load &&
         !prepare_loaded_closure(thread, capabilities);
@@ -1101,11 +1101,11 @@ static void schedule_editor(void* L, void* data)
         report_vm_error(thread, "editor bootstrap");
         return;
     }
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     g_engine.lua_pushstring(thread, "auto-editor");
-    g_engine.lua_pushcclosurek(thread, scheduled_done, "basalt_done", 1, NULL);
+    g_engine.lua_pushcclosurek(thread, scheduled_done, "prism_done", 1, NULL);
     g_engine.lua_pushstring(thread, "auto-editor");
-    g_engine.lua_pushcclosurek(thread, script_emit, "basalt_output", 1, NULL);
+    g_engine.lua_pushcclosurek(thread, script_emit, "prism_output", 1, NULL);
 #else
     push_value(thread, (RuntimeValue){0});
     push_value(thread, (RuntimeValue){0});
@@ -1152,15 +1152,15 @@ static void actor_start_on_child(void* parent, void* data)
     if (!capabilities || !trusted) { actor_start_error(thread,start,"capabilities");return; }
     void* shared=make_environment(thread,parent);
     void* env=*(void**)((uint8_t*)thread+0x80);
-    table_write(thread,shared,"__basalt_actor_runtime",(RuntimeValue){.value=1,.tag=1});
+    table_write(thread,shared,"__prism_actor_runtime",(RuntimeValue){.value=1,.tag=1});
     char actor_key[32];
     snprintf(actor_key,sizeof(actor_key),"%016llx",(unsigned long long)start->job->actor);
-    table_write(thread,shared,"__basalt_actor_address",(RuntimeValue){
+    table_write(thread,shared,"__prism_actor_address",(RuntimeValue){
         .value=(uintptr_t)g_engine.new_string(thread,actor_key,strlen(actor_key)),.tag=6});
     register_workspace(thread,env);
     register_http_bridge(thread,env);
     register_vm_api(thread,env);
-    if (load_embedded_bytecode(thread,"=basalt.scheduler",EMBEDDED_SCHEDULER,trusted) ||
+    if (load_embedded_bytecode(thread,"=prism.scheduler",EMBEDDED_SCHEDULER,trusted) ||
         !prepare_loaded_closure(thread,trusted) || protected_call(thread,0,1))
     { actor_start_error(thread,start,"runtime initialization");return; }
     if (bytecode_load(thread,"=run_on_actor",(uint8_t*)start->job->source,start->job->length,capabilities) ||
@@ -1236,8 +1236,8 @@ static void process_cached_actor_job(void* current)
     }
 }
 
-#if BASALT_DEV_BRIDGE
-#if BASALT_SCHEDULER_ENABLED
+#if PRISM_DEV_BRIDGE
+#if PRISM_SCHEDULER_ENABLED
 static void schedule_bytecode(void* L, const uint8_t* bytes, size_t length)
 {
     command_status = 1;
@@ -1249,7 +1249,7 @@ static void schedule_bytecode(void* L, const uint8_t* bytes, size_t length)
     uint8_t* state = L;
     size_t offset = *(uintptr_t*)(state + VM_L_TOP) - *(uintptr_t*)(state + VM_L_STACK);
     struct schedule_context ctx = {bytes, length, NULL, NULL};
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     int status = g_engine.luaD_pcall(L, schedule_on_child, &ctx, offset, 0);
 #else
     uintptr_t global = *(uintptr_t*)(state + VM_L_GLOBAL);
@@ -1283,10 +1283,10 @@ static void execute_bytecode(void* L, const uint8_t* bytes, size_t length, int m
         report("protected-call probe failed; bytecode execution skipped");
         return;
     }
-#if BASALT_ARM_744 && BASALT_DEV_BRIDGE
+#if PRISM_ARM_744 && PRISM_DEV_BRIDGE
     {
         if (mode == 0) {
-            void* probe = g_engine.new_string(L, "__basalt_shared_v3", 18);
+            void* probe = g_engine.new_string(L, "__prism_shared_v3", 18);
             char line[96]; snprintf(line, sizeof(line), "744 parent intern=%p", probe);
             report(line);
         }
@@ -1310,20 +1310,20 @@ static void execute_bytecode(void* L, const uint8_t* bytes, size_t length, int m
     int status;
     if (mode == 0)
     {
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         /* 2.744's engine loader is available. The former hand-built proto
            layout is incompatible with this engine and must not be invoked. */
-        status = engine_load_submitted(L, "=basalt", (const char*)bytes, length, 0);
+        status = engine_load_submitted(L, "=prism", (const char*)bytes, length, 0);
 #else
         uint64_t effective = g_engine.effective_capabilities(L);
         pthread_mutex_lock(&queue_mutex);
         const uint64_t* capabilities = capability_value(effective);
         pthread_mutex_unlock(&queue_mutex);
-        status = capabilities ? bytecode_load(L, "=basalt", bytes, length, capabilities) : 1;
+        status = capabilities ? bytecode_load(L, "=prism", bytes, length, capabilities) : 1;
 #endif
     }
     else
-        status = engine_load_submitted(L, "=basalt", (const char*)bytes, length, 0);
+        status = engine_load_submitted(L, "=prism", (const char*)bytes, length, 0);
     int after = g_engine.lua_gettop(L);
 
     char message[160];
@@ -1397,7 +1397,7 @@ static void process_command(void* L, struct pending_command item)
         execute_bytecode(L, cmd.data, cmd.size, 0);
         break;
     case COMMAND_SCHEDULE:
-#if BASALT_SCHEDULER_ENABLED
+#if PRISM_SCHEDULER_ENABLED
         schedule_bytecode(L, cmd.data, cmd.size);
 #else
         command_status = 1;
@@ -1428,25 +1428,25 @@ static RuntimeValue environment_lookup(void* L, void* environment, const char* n
 {
     RuntimeValue key = {.value=(uintptr_t)g_engine.new_string(L, name, strlen(name)), .tag=6};
     RuntimeValue index = {.value=(uintptr_t)g_engine.new_string(L, "__index", 7), .tag=6};
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     static unsigned game_lookups;
     unsigned trace = !strcmp(name, "game") ? __atomic_fetch_add(&game_lookups, 1, __ATOMIC_RELAXED) : UINT_MAX;
 #endif
     for (unsigned depth = 0; environment && depth < 8; ++depth)
     {
         RuntimeValue value = *(const RuntimeValue*)g_engine.table_get(environment, &key);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
         if (trace < 8) LOGI("742 lookup game: depth=%u table=%p value_tag=%u value=%p",
                             depth, environment, value.tag, (void*)value.value);
 #endif
         if (value.tag) return value;
         void* metatable = *(void**)((uint8_t*)environment + VM_TABLE_METATABLE);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
         if (trace < 8) LOGI("742 lookup game: mt=%p", metatable);
 #endif
         if (!metatable) break;
         RuntimeValue inherited = *(const RuntimeValue*)g_engine.table_get(metatable, &index);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
         if (trace < 8) LOGI("742 lookup game: inherited_tag=%u inherited=%p",
                             inherited.tag, (void*)inherited.value);
 #endif
@@ -1482,13 +1482,13 @@ static RuntimeValue active_script_lookup(void* L, const char* name)
 static int game_context(void* L)
 {
     RuntimeValue game = raw_active_lookup(L, "game");
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     void* environment = *(void**)((uint8_t*)L + VM_L_ENV);
     static unsigned game_probes;
     unsigned trace = __atomic_fetch_add(&game_probes, 1, __ATOMIC_RELAXED);
     if (trace < 8) LOGI("742 game context: env=%p tag=%u value=%p",
                         environment, game.tag, (void*)game.value);
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     if (trace == 0 && game.tag == 9 && game.value) {
         uintptr_t candidate = 0;
         if (read_vm(game.value + 0x10, &candidate, 8) && candidate) {
@@ -1511,13 +1511,13 @@ static int game_context(void* L)
     if (!read_vm(game.value + 0x10, &instance, 8) ||
         !read_vm(instance + VM_INSTANCE_NAME_SLOT, &name, 8) || !name ||
         !read_vm(name + VM_INSTANCE_NAME_DATA, storage, sizeof(storage))) {
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
         if (trace < 8) LOGI("742 game context: instance=%p name=%p unreadable",
                             (void*)instance, (void*)name);
 #endif
         return 0;
     }
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     if (trace < 8) {
         uint8_t name_header[48] = {0};
         read_vm(name, name_header, sizeof(name_header));
@@ -1548,7 +1548,7 @@ static int game_context(void* L)
     }
     // The running experience and the app shell are separate DataModels in this
     // Android build. Never dispatch experience commands into LuaApp.
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     if (trace < 8) LOGI("742 game context: instance=%p name=%p length=%zu text=%s",
                         (void*)instance, (void*)name, length, text);
 #endif
@@ -1580,8 +1580,8 @@ void hook_capture_pre(void* L, void* second)
     if (!L)
         return;
 
-#if BASALT_DEV_BRIDGE
-#if BASALT_ARM_744
+#if PRISM_DEV_BRIDGE
+#if PRISM_ARM_744
     static unsigned trace_744_count;
     if (__atomic_fetch_add(&trace_744_count, 1, __ATOMIC_RELAXED) < 12) {
         uintptr_t env = 0, global = 0, base = 0, top = 0, stack = 0;
@@ -1651,7 +1651,7 @@ void hook_capture_pre(void* L, void* second)
                     observed_actor_vms[observed_actor_count]=(struct observed_actor_vm){actor,global,
                         *(uintptr_t*)(global+0x2e8),game_identity(L),actor_clock(),g_engine.effective_capabilities(L)};
                     __atomic_fetch_add(&observed_actor_count,1,__ATOMIC_RELEASE);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
                     char detail[160];
                     snprintf(detail,sizeof(detail),"actor VM seen: actor=%p global=%p main=%p thread=%p",
                         (void*)actor,(void*)global,*(void**)(global+0x2e8),L);
@@ -1676,7 +1676,7 @@ void hook_capture_pre(void* L, void* second)
     }
     if (!game_context(L))
         return;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     // Both CoreScripts and LocalScripts resume in the experience DataModel,
     // but their VM registries and module caches are separate. Dispatch from
     // an ordinary LocalScript so API enumeration sees the game script state.
@@ -1690,7 +1690,7 @@ void hook_capture_pre(void* L, void* second)
 #endif
     if ((editor_poll & 4095u) == 0) boot_trace("gate passed");
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     static unsigned frame_reports;
     if (__atomic_fetch_add(&frame_reports, 1, __ATOMIC_RELAXED) < 6) {
         uintptr_t ci = *(uintptr_t*)((uint8_t*)L + VM_L_CI);
@@ -1726,7 +1726,7 @@ void hook_capture_pre(void* L, void* second)
         return;
     }
     int in_game = game_context(L);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     static unsigned game_context_reports;
     if (__atomic_fetch_add(&game_context_reports, 1, __ATOMIC_RELAXED) < 8)
         LOGI("742 dispatch: L=%p global=%p game_context=%d pending=%d",
@@ -1739,7 +1739,7 @@ void hook_capture_pre(void* L, void* second)
         return;
     }
     uintptr_t actor=script_actor_context(L);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     static unsigned actor_context_reports;
     if (__atomic_fetch_add(&actor_context_reports, 1, __ATOMIC_RELAXED) < 8)
         LOGI("742 dispatch: actor=%p model=%p", (void*)actor, (void*)game_identity(L));
@@ -1771,15 +1771,15 @@ void hook_capture_pre(void* L, void* second)
     if (model && editor_poll - settle_poll < 128) { __atomic_store_n(&dispatching, 0, __ATOMIC_RELEASE); return; }
     // A new game can reuse both the old global and DataModel addresses. Its VM
     // registry is fresh, so it still needs its own editor and queued scripts.
-    if (model && (!BASALT_DEV_BRIDGE || (BASALT_ARM_744 && BASALT_ARM_744_FULL)) &&
-        BASALT_SCHEDULER_ENABLED && !editor_vm_attached(L) &&
+    if (model && (!PRISM_DEV_BRIDGE || (PRISM_ARM_744 && PRISM_ARM_744_FULL)) &&
+        PRISM_SCHEDULER_ENABLED && !editor_vm_attached(L) &&
         !editor_bootstrapping && editor_poll >= editor_retry_at)
     {
         boot_trace("bootstrap enter");
         editor_bootstrapping = 1;
         uintptr_t global = *(uintptr_t*)((uint8_t*)L + VM_L_GLOBAL);
         size_t stack_offset = *(uintptr_t*)((uint8_t*)L + VM_L_TOP) - *(uintptr_t*)((uint8_t*)L + VM_L_STACK);
-#if !BASALT_ARM_744
+#if !PRISM_ARM_744
         size_t* threshold = (size_t*)(global + 0x8);
         size_t saved_threshold = *threshold;
         *threshold = SIZE_MAX;
@@ -1788,7 +1788,7 @@ void hook_capture_pre(void* L, void* second)
         boot_trace("pcalling schedule_editor");
         int status = g_engine.luaD_pcall(L, schedule_editor, &scheduled, stack_offset, 0);
         boot_trace(status ? "pcall status!=0" : "pcall done");
-#if !BASALT_ARM_744
+#if !PRISM_ARM_744
         *threshold = saved_threshold;
 #endif
         vm_sync_thread_context(L);
@@ -1799,7 +1799,7 @@ void hook_capture_pre(void* L, void* second)
         editor_bootstrapping = 0;
     }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     if (!__atomic_load_n(&queue_length, __ATOMIC_ACQUIRE))
     { __atomic_store_n(&dispatching, 0, __ATOMIC_RELEASE); return; }
 
@@ -1837,7 +1837,7 @@ static void* hook_capture_callint(void* L, void* function)
     return offset != UINTPTR_MAX && current != previous ? (void*)(current + offset) : function;
 }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static void scan_channel(void)
 {
     DIR* dir = opendir(IN_DIR);
@@ -1933,7 +1933,7 @@ static void* start_channel(void* ignored)
 #endif
 
 __attribute__((constructor(200)))
-static void basalt_start(void)
+static void prism_start(void)
 {
     char command[256] = {0};
     FILE* process = fopen("/proc/self/cmdline", "rb");
@@ -1951,8 +1951,8 @@ static void basalt_start(void)
         LOGE("x86 executor start failed");
     return;
 #endif
-#if !BASALT_DEV_BRIDGE
-    cleanup_legacy_diagnostics("/sdcard/Android/data/com.roblox.client/files/basalt");
+#if !PRISM_DEV_BRIDGE
+    cleanup_legacy_diagnostics("/sdcard/Android/data/com.roblox.client/files/prism");
 #endif
     if (engine_init() != 0)
         return;
@@ -1975,7 +1975,7 @@ static void basalt_start(void)
     if (hook_arm64_inline((uint64_t)g_engine.luaD_callint, (void*)hook_capture_callint) != HOOK_OK)
         LOGE("could not install luaD_callint fallback dispatch hook");
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     pthread_t thread;
     if (pthread_create(&thread, NULL, start_channel, NULL) == 0)
         pthread_detach(thread);

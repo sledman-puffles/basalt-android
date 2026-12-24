@@ -1,4 +1,4 @@
-// Basalt arm64 inline hook engine. Version 3 emits trampolines directly.
+// Prism arm64 inline hook engine. Version 3 emits trampolines directly.
 #include "hook.h"
 #include "build_config.h"
 #include <sys/mman.h>

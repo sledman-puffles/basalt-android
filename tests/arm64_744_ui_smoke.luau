@@ -1,6 +1,6 @@
 local core = game:GetService("CoreGui")
 local gui = Instance.new("ScreenGui")
-gui.Name = "Basalt744Smoke"
+gui.Name = "Prism744Smoke"
 gui.ResetOnSpawn = false
 gui.Parent = core
 task.wait(0.1)

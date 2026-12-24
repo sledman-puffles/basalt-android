@@ -12,7 +12,7 @@ URL = "https://docs.sunc.io/api/mini.json"
 
 
 def main():
-    request = urllib.request.Request(URL, headers={"User-Agent": "basalt-api-audit/1.0"})
+    request = urllib.request.Request(URL, headers={"User-Agent": "prism-api-audit/1.0"})
     with urllib.request.urlopen(request, timeout=20) as response:
         metadata = json.load(response)
     names = sorted(set(metadata) | {"Drawing.new", "WebSocket.connect"})
@@ -30,7 +30,7 @@ for _, name in names do
 end
 print("SUNC_API_INVENTORY", present, missing, #names)
 '''
-    with tempfile.TemporaryDirectory(prefix="basalt-audit-") as directory:
+    with tempfile.TemporaryDirectory(prefix="prism-audit-") as directory:
         path = Path(directory) / "audit.luau"
         path.write_text(source)
         completed = subprocess.run(

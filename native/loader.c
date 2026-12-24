@@ -94,9 +94,9 @@ static void* array(struct reader* r, void* proto, size_t ptr_off, size_t size_of
 
 static int instructions(struct reader* r, const uint8_t* code, uint32_t n, uint32_t* dest)
 {
-#if defined(BASALT_X86_ENGINE)
+#if defined(PRISM_X86_ENGINE)
     const uint8_t* opcode_map = (const uint8_t*)(g_engine.base + 0x00CD3F60);
-#elif defined(BASALT_ARM_744) && BASALT_ARM_744
+#elif defined(PRISM_ARM_744) && PRISM_ARM_744
     const uint8_t* opcode_map = (const uint8_t*)(g_engine.base + 0x0084F959);
 #else
     const uint8_t* opcode_map = (const uint8_t*)(g_engine.base + 0x0083FB29);
@@ -318,7 +318,7 @@ int bytecode_load(void* L, const char* name, const uint8_t* bytes, size_t length
     char error[180];
     if (bytecode_validate(bytes, length, error, sizeof(error)))
     { g_engine.lua_pushstring(L, error); return 1; }
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
     (void)capabilities;
     /* The 2.743 direct Proto constructor has a different object header and
        offsets. Let the verified 2.744 engine construct its own VM objects. */

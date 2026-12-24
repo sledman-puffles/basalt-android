@@ -53,7 +53,7 @@ def fetch(options):
         content = response.read(MAX_BODY + 1)
         if len(content) > MAX_BODY:
             raise ValueError("response exceeds 8 MiB")
-        logging.getLogger("basalt.http").info("%s %s status=%s bytes=%s sha256=%s", method, url, response.status, len(content), hashlib.sha256(content).hexdigest())
+        logging.getLogger("prism.http").info("%s %s status=%s bytes=%s sha256=%s", method, url, response.status, len(content), hashlib.sha256(content).hexdigest())
         status = response.status
         result = {
             "Success": 200 <= status < 300,

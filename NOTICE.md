@@ -1,8 +1,8 @@
 # Attribution and provenance
 
-- Basalt-owned source, Android integration, and project artwork: [MIT](LICENSE).
+- Prism-owned source, Android integration, and project artwork: [MIT](LICENSE).
 - [Luau](https://github.com/luau-lang/luau) is an upstream Git submodule, not
-  Basalt-owned source. Its license is at `luau/LICENSE.txt` after initializing
+  Prism-owned source. Its license is at `luau/LICENSE.txt` after initializing
   submodules.
 - The editor's icon atlas uses [Lucide](https://lucide.dev/) icons. The
   original SVGs and ISC license are in `scripts/assets/lucide/`.

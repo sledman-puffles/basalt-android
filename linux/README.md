@@ -1,10 +1,12 @@
-# Basalt Linux client
+# Prism Linux client
 
-`linux/basalt` is the Linux x86_64 client for Basalt. It has a command-line
-interface and an external desktop window (`basalt gui`). It starts a Roblox
-Android-translation client in Flatpak and talks to the Basalt library inside it
-through the shared channel directory. External mode injects the library from
-outside with ptrace under sudo/pkexec. Internal mode uses the sandbox preload path.
+`linux/prism` is the Linux x86_64 client for Prism. It has a command-line
+interface and an external desktop window (`prism gui`). It starts a Roblox
+Android-translation client in Flatpak and talks to the Prism library inside it
+through the shared channel directory. Internal mode (default) preloads the
+library inside the sandbox and has full features. External mode is limited to
+direct scripts and injects the library from outside with ptrace under
+sudo/pkexec.
 
 ## Requirements
 
@@ -22,56 +24,71 @@ outside with ptrace under sudo/pkexec. Internal mode uses the sandbox preload pa
 make -C native PLATFORM=linux MODE=development -j4
 ```
 
-The output is `native/libbasalt-linux-x86_64-dev.so`. A release build uses
-`MODE=release` and produces `native/libbasalt-linux-x86_64.so`. The client
+The output is `native/libprism-linux-x86_64-dev.so`. A release build uses
+`MODE=release` and produces `native/libprism-linux-x86_64.so`. The client
 prefers the release library when it exists. To use a specific file instead:
 
 ```sh
-export BASALT_LINUX_LIB=/path/to/libbasalt-linux-x86_64-dev.so
+export PRISM_LINUX_LIB=/path/to/libprism-linux-x86_64-dev.so
 ```
 
 ## Use the client
 
 ```sh
-./linux/basalt launch                    # start Nightcap in external mode
-./linux/basalt launch --mode internal    # start Nightcap in internal mode
-./linux/basalt launch --backend sober    # start Sober instead (experimental)
-./linux/basalt status                    # show session and process state
-./linux/basalt exec -e 'return 1 + 1'    # run Lua
-./linux/basalt exec script.luau          # run a Lua file
-./linux/basalt exec --direct -e 'return 1 + 1'
-./linux/basalt repl                      # interactive Lua prompt
-./linux/basalt log --lines 50            # show the engine log
-./linux/basalt workspace script.luau     # copy a script to autoexec
-./linux/basalt gui                       # open the external desktop window
-./linux/basalt stop                      # stop the client
+./linux/prism launch                    # start Nightcap in internal mode (default)
+./linux/prism launch --mode external    # start Nightcap in external direct-only mode
+./linux/prism launch --backend sober    # start Sober instead (experimental)
+./linux/prism status                    # show session and process state
+./linux/prism exec -e 'return 1 + 1'    # run Lua
+./linux/prism exec script.luau          # run a Lua file
+./linux/prism exec --direct -e 'return 1 + 1'
+./linux/prism repl                      # interactive Lua prompt
+./linux/prism log --lines 50            # show the engine log
+./linux/prism workspace script.luau     # copy a script to autoexec
+./linux/prism gui                       # open the external desktop window
+./linux/prism stop                      # stop the client
 ```
 
 ## Modes
 
-Choose a mode at launch with `--mode` or with the mode buttons in the desktop
+Choose a mode at launch with `--mode` or in Options in the Prism desktop
 window. `exec` and `repl` use the active launch mode. To change mode, launch
 again with the other mode; `launch` stops the old client first.
 
-| Mode | Support | Footprint |
+| Mode | Support | Loader |
 | --- | --- | --- |
-| `external` | Full support: scheduled scripts, `task`, `loadstring`, `readfile`, `writefile`, `identifyexecutor`, HTTP helper, autoexec, and direct mode. | Launches Roblox without preload, then injects from outside with `ptrace`. Tries direct ptrace first and falls back to `sudo`/`pkexec` if permission is denied. Two inline hooks and the scheduler env. Higher detection surface. |
-| `internal` | Limited support: direct scripts only. No scheduler, autoexec, workspace APIs, `loadstring`, or `identifyexecutor`. | Preloaded at launch through `/etc/ld.so.preload` inside the sandbox. One inline hook only and no scheduler env. No sudo needed. Smaller footprint. |
+| `internal` (default) | Full support: scheduled scripts, `task`, `loadstring`, `readfile`, `writefile`, `identifyexecutor`, HTTP helper, autoexec, and direct mode. | Preloaded at launch through `/etc/ld.so.preload` inside the sandbox. Two inline hooks and the scheduler env. No sudo needed. |
+| `external` | Limited support: direct scripts only. No scheduler, autoexec, workspace APIs, `loadstring`, `identifyexecutor`, or HTTP helper. | Launches Roblox without preload, then injects from outside with `ptrace`. Tries direct ptrace first and falls back to `sudo`/`pkexec` if permission is denied. One inline hook and no scheduler env. Higher detection surface. |
 
-The internal mode has a smaller footprint, but it is not a guarantee against
-detection or anti-tamper. Scripts that need scheduled mode fail with an error
-in internal mode.
+Internal mode is the full mode and the default. External mode is limited to
+direct scripts; scripts that need scheduled mode fail with an error in external
+mode. Neither mode is a guarantee against detection or anti-tamper.
 
 ## Desktop window
 
 ```sh
-./linux/basalt gui
+./linux/prism gui
 ```
 
-The window has a Backend selector, an External/Internal mode switch, Launch,
-Stop, Refresh, a Luau editor (Open, Save, Clear, Run), and an output console.
-`Ctrl+Enter` runs the editor contents. The window runs outside Roblox and uses
-the same local channel as the command-line client.
+The desktop window is called Prism. Its layout follows the Synapse X-style
+Relapse interface: a custom title bar, script tabs, a dark Luau editor with line
+numbers and syntax color, a Scripts sidebar, and a bottom action row.
+
+- Add a tab with `+`. Click a script in the Scripts sidebar to open it in a new
+  tab. The sidebar lists `.lua` and `.luau` files in the backend autoexec folder.
+  Set `PRISM_SCRIPTS_DIR` or `PRISM_WORKSPACE` to use another folder.
+- **Execute** (or `Ctrl+Enter` / `F5`) runs the active tab. **Clear** clears it.
+  **Open File** and **Save File** use the dark Prism file dialog. **Output**
+  toggles the output drawer. **Options** sets the backend and mode, refreshes
+  status, and stops the client. **Launch** starts the client and **Stop** stops
+  it.
+- The title bar shows the state (`Offline`, `Waiting`, `Ready`, `Attached`, or
+  `Error`). Its buttons roll the window up to the title bar and close it. Drag
+  the title bar to move the window and drag the bottom-right grip to resize.
+- `Ctrl+O` opens a file and `Ctrl+S` saves the active tab.
+
+The window runs outside Roblox and uses the same local channel as the
+command-line client.
 
 `launch` accepts `--place <id>` or `--uri <roblox-uri>` to choose a game, and
 `--wait <seconds>` to change the startup timeout. `exec` accepts `--timeout`,
@@ -80,15 +97,15 @@ the same local channel as the command-line client.
 You can symlink the client into your PATH:
 
 ```sh
-ln -s "$PWD/linux/basalt" ~/.local/bin/basalt
+ln -s "$PWD/linux/prism" ~/.local/bin/prism
 ```
 
 ## Data layout
 
 The client keeps all state in the Flatpak app data directory:
 
-- Nightcap: `~/.var/app/io.github.CoderDayton.nightcap/data/basalt`
-- Sober: `~/.var/app/org.vinegarhq.Sober/data/basalt`
+- Nightcap: `~/.var/app/io.github.CoderDayton.nightcap/data/prism`
+- Sober: `~/.var/app/org.vinegarhq.Sober/data/prism`
 
 Inside that directory:
 
@@ -99,19 +116,22 @@ Inside that directory:
 
 ## Notes
 
-- Internal mode loads the library by writing `/etc/ld.so.preload` inside the
-  Flatpak sandbox only. The host `/etc/ld.so.preload` is not changed.
-- External mode does not use `/etc/ld.so.preload`. It starts Roblox normally,
-  finds the engine PID, and uses a small `ptrace` injector to call `dlopen`
-  inside the process with the library path. It tries direct ptrace first. If
-  permission is denied, it reruns only the injection helper with `sudo` (or
-  `pkexec` when there is no terminal). The desktop window stays a normal user
-  process. Run `basalt launch` in a terminal if `pkexec` cannot show a password
-  prompt.
-- External mode still runs the executor inside the Roblox VM. Lua cannot run
+- Internal mode (full, default) loads the library by writing `/etc/ld.so.preload`
+  inside the Flatpak sandbox only. The host `/etc/ld.so.preload` is not changed.
+  It enables scheduled mode, autoexec, workspace file APIs, `loadstring`,
+  `identifyexecutor`, and the HTTP helper.
+- External mode (limited) does not use `/etc/ld.so.preload`. It starts Roblox
+  normally, finds the engine PID, and uses a small `ptrace` injector to call
+  `dlopen` inside the process with the library path. It tries direct ptrace
+  first. If permission is denied, it reruns only the injection helper with
+  `sudo` (or `pkexec` when there is no terminal). The desktop window stays a
+  normal user process. Run `prism launch` in a terminal if `pkexec` cannot
+  show a password prompt. External mode runs direct scripts only; `exec` and
+  `repl` force direct mode.
+- Both modes still run the executor inside the Roblox VM. Lua cannot run
   fully outside the process because the VM lives inside Roblox.
-- Scheduled mode is the default. It supports `task`, `loadstring`, `readfile`,
-  `writefile`, and `identifyexecutor`.
+- In internal mode, scheduled mode is the default and supports `task`,
+  `loadstring`, `readfile`, `writefile`, and `identifyexecutor`.
 - Nightcap command execution was tested on the unauthenticated login screen.
   Joining a real game and testing a VM change are not verified yet.
 - Sober has anti-tamper. The engine is detected and hooks start, but command

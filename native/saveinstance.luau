@@ -124,7 +124,7 @@ return function(env)
         assert(#selected > 0, "no exportable Instances")
         local isPlace = root == game and options.Objects == nil
         local filename = options.FilePath or options.Path or
-            ("BasaltExports/" .. (isPlace and "place-" or "model-") .. tostring(game.PlaceId) .. "-" ..
+            ("PrismExports/" .. (isPlace and "place-" or "model-") .. tostring(game.PlaceId) .. "-" ..
                 http:GenerateGUID(false):gsub("%-", "") .. (isPlace and ".rbxlx" or ".rbxmx"))
         assert(type(filename) == "string" and filename:lower():match("%.rbx[ml]x$"),
             "FilePath must end in .rbxlx or .rbxmx")
@@ -160,8 +160,8 @@ return function(env)
         end
         local referents = {}
         for _, record in nodes do referents[record.key] = record.referent end
-        local temp = ".basalt/export-" .. http:GenerateGUID(false):gsub("%-", "") .. ".rbxmx"
-        if not env.isfolder(".basalt") then env.makefolder(".basalt") end
+        local temp = ".prism/export-" .. http:GenerateGUID(false):gsub("%-", "") .. ".rbxmx"
+        if not env.isfolder(".prism") then env.makefolder(".prism") end
         local pendingText, pendingBytes, skipped, written = {}, 0, 0, 0
         local function append(text)
             pendingText[#pendingText+1] = text

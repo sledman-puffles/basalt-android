@@ -17,7 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Send executor input to Roblox's own render surface on Android's UI thread. */
-public final class BasaltInputSimulation {
+public final class PrismInputSimulation {
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private static volatile WeakReference<Activity> owner = new WeakReference<>(null);
     private static final LinkedHashMap<Integer, float[]> touches = new LinkedHashMap<>();
@@ -25,7 +25,7 @@ public final class BasaltInputSimulation {
     private static int buttons;
     private static long downTime;
 
-    private BasaltInputSimulation() {}
+    private PrismInputSimulation() {}
 
     public static void attach(Activity activity) { owner = new WeakReference<>(activity); }
 

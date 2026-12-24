@@ -15,9 +15,9 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 
 /** Keep the Android input viewport and Roblox's code canvas in the same coordinates. */
-public final class BasaltEditorInput implements Runnable {
+public final class PrismEditorInput implements Runnable {
     private static final Handler UI = new Handler(Looper.getMainLooper());
-    private static final BasaltEditorInput APPLY = new BasaltEditorInput();
+    private static final PrismEditorInput APPLY = new PrismEditorInput();
     private static volatile float[] viewport = new float[7];
     private static volatile float[] snapshot = new float[23];
     private static volatile int requested;
@@ -40,7 +40,7 @@ public final class BasaltEditorInput implements Runnable {
     private static boolean originalFallbackSpacing;
     private static float[] applyingViewport;
 
-    private BasaltEditorInput() {}
+    private PrismEditorInput() {}
 
     public static synchronized float[] exchange(float x, float y, float w, float h, float originX, float originY, boolean enabled) {
         float[] next = {x, y, w, h, originX, originY, enabled ? 1 : 0};
@@ -80,7 +80,7 @@ public final class BasaltEditorInput implements Runnable {
             if (old != null) detach(old);
             active = new WeakReference<>(view);
             textBox = id;
-            synchronized (BasaltEditorInput.class) {
+            synchronized (PrismEditorInput.class) {
                 scrollTarget = new float[]{Math.max(0, viewport[0] - viewport[4]), Math.max(0, viewport[1] - viewport[5])};
                 scrollRequested++;
             }
@@ -95,7 +95,7 @@ public final class BasaltEditorInput implements Runnable {
             // NO_OP retains ordinary selection/copy/paste, without asynchronous smart-select animation.
             try {
                 Class<?> type = Class.forName("android.view.textclassifier.TextClassifier");
-                originalClassifier = view.getClass().getMethod("basaltOriginalTextClassifier").invoke(view);
+                originalClassifier = view.getClass().getMethod("prismOriginalTextClassifier").invoke(view);
                 classifierSetter = view.getClass().getMethod("setTextClassifier", type);
                 classifierSetter.invoke(view, type.getField("NO_OP").get(null));
                 classifierDisabled = view.getClass().getMethod("getTextClassifier").invoke(view) == type.getField("NO_OP").get(null);
@@ -174,7 +174,7 @@ public final class BasaltEditorInput implements Runnable {
             final int revision, scrollRevision;
             // Never hold the JNI exchange monitor across Android View callbacks:
             // they may synchronously enter the engine that is publishing a viewport.
-            synchronized (BasaltEditorInput.class) {
+            synchronized (PrismEditorInput.class) {
                 box = viewport;
                 target = scrollTarget;
                 revision = requested;

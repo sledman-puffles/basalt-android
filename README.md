@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src="scripts/assets/basalt-logo.png" width="88" alt="Basalt logo">
+<img src="scripts/assets/prism-logo.png" width="88" alt="Prism logo">
 
-# Basalt Android
+# Prism Android
 
 **Open-source Roblox executor and Luau runtime for Android**
 
 <p>
-  <a href="https://github.com/am0y/basalt-android/actions/workflows/checks.yml">
-    <img src="https://github.com/am0y/basalt-android/actions/workflows/checks.yml/badge.svg?branch=main" alt="Build checks">
+  <a href="https://github.com/am0y/prism-android/actions/workflows/checks.yml">
+    <img src="https://github.com/am0y/prism-android/actions/workflows/checks.yml/badge.svg?branch=main" alt="Build checks">
   </a>
-  <a href="https://github.com/am0y/basalt-android/blob/main/LICENSE">
+  <a href="https://github.com/am0y/prism-android/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-7c3aed.svg" alt="MIT license">
   </a>
   <img src="https://img.shields.io/badge/Android-API%2029%2B-3ddc84.svg" alt="Android API 29 or newer">
@@ -22,12 +22,12 @@
   <a href="#features">Features</a> ·
   <a href="STATUS.md">Status</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="https://discord.gg/basalt">Discord Server</a>
+  <a href="https://discord.gg/prism">Discord Server</a>
 </p>
 
 </div>
 
-Basalt targets Roblox 2.744.1081 on ARM64 for Android and Roblox 2.750.2046
+Prism targets Roblox 2.744.1081 on ARM64 for Android and Roblox 2.750.2046
 x86_64 on Linux through Nightcap/Mocktail and Sober. This repository contains
 the native runtime, Luau integration, Android helpers, Linux port,
 custom Linux client, editor, and test tools.
@@ -40,13 +40,13 @@ Build the Linux x86_64 library:
 make -C native PLATFORM=linux MODE=development -j4
 ```
 
-The custom Linux client is `linux/basalt`. It has a command-line interface and
-an external desktop window (`linux/basalt gui`). It starts Nightcap in Flatpak,
+The custom Linux client is `linux/prism`. It has a command-line interface and
+an external desktop window (`linux/prism gui`, called Prism). It starts Nightcap in Flatpak,
 loads the library, and provides `launch`, `exec`, `repl`, `gui`, `status`,
-`log`, `workspace`, and `stop`. External mode (full features) starts Roblox
-without preload and injects the library from outside with ptrace
-(using sudo/pkexec only if permission is denied). Internal mode (limited features, smaller footprint) preloads the
-library inside the sandbox. Nightcap
+`log`, `workspace`, and `stop`. Internal mode (full features, default) preloads
+the library inside the sandbox. External mode (limited features, direct scripts
+only) starts Roblox without preload and injects the library from outside with
+ptrace (using sudo/pkexec only if permission is denied). Nightcap
 is the supported backend. Sober support is experimental because Sober has
 anti-tamper. See [linux/README.md](linux/README.md) for details.
 
@@ -78,13 +78,13 @@ The optional Script Hub and AI features are not included in this repository.
 ### Native library
 
 ```sh
-git clone --recurse-submodules https://github.com/am0y/basalt-android.git
-cd basalt-android
+git clone --recurse-submodules https://github.com/am0y/prism-android.git
+cd prism-android
 export ANDROID_NDK_HOME=/path/to/android-ndk-r28b
 make -C native MODE=release ARM_ENGINE=744 ARM_FULL=1 -j4
 ```
 
-The output is `native/libbasalt-744-full.so` for `arm64-v8a` and Android API
+The output is `native/libprism-744-full.so` for `arm64-v8a` and Android API
 29 or newer. The build generates the embedded scheduler and editor bytecode.
 
 APK packaging needs matching Roblox client files, local Java/DEX integration,
@@ -98,8 +98,8 @@ Run the host checks without an Android device:
 ```sh
 python3 -m pip install -r requirements-dev.txt
 python3 -m unittest discover -s tests -p '*_test.py'
-cc -std=c11 -Wall -Wextra -Werror native/protocol_smoke.c -o /tmp/basalt-protocol-smoke
-/tmp/basalt-protocol-smoke
+cc -std=c11 -Wall -Wextra -Werror native/protocol_smoke.c -o /tmp/prism-protocol-smoke
+/tmp/prism-protocol-smoke
 ```
 
 Device tests require a matching client and a development build. Test results
@@ -124,6 +124,6 @@ steps. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ## License
 
-Basalt source is available under the [MIT License](LICENSE). Luau and the
+Prism source is available under the [MIT License](LICENSE). Luau and the
 included icon assets retain their upstream licenses. See [NOTICE.md](NOTICE.md)
 for attribution.

@@ -2,7 +2,7 @@
 local new, rounded, button, label, icon = context.new, context.rounded, context.button, context.label, context.icon
 local setUnit, colors, observe = context.setUnit, context.colors, context.observe
 local TweenService=context.tweenService
-local directory, autoDirectory, indexPath = "basalt/scripts", "basalt/autoexec", ".basalt/saved-scripts.json"
+local directory, autoDirectory, indexPath = "prism/scripts", "prism/autoexec", ".prism/saved-scripts.json"
 local items, rows, serial = {}, {}, 0
 local page = rounded(new("Frame", "SavedScripts", context.panel, {
     BackgroundColor3=colors.panel, BackgroundTransparency=0.08,
@@ -19,9 +19,9 @@ local list=new("ScrollingFrame", "Scripts", page, {
 })
 local saved={page=page, items=items, list=list}
 local function sourcePath(id) return directory .. "/" .. id .. ".luau" end
-local function autoPath(id) return autoDirectory .. "/basalt-saved-" .. id .. ".luau" end
+local function autoPath(id) return autoDirectory .. "/prism-saved-" .. id .. ".luau" end
 local function ensureFolders()
-    if not isfolder("basalt") then makefolder("basalt") end
+    if not isfolder("prism") then makefolder("prism") end
     if not isfolder(directory) then makefolder(directory) end
     if not isfolder(autoDirectory) then makefolder(autoDirectory) end
 end
@@ -52,7 +52,7 @@ pcall(function()
         end
     end
 end)
-local function report(problem) warn("[Basalt Saved Scripts] " .. tostring(problem)) end
+local function report(problem) warn("[Prism Saved Scripts] " .. tostring(problem)) end
 local function clearRows()
     for _, row in rows do row:Destroy() end
     table.clear(rows)

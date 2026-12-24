@@ -1,8 +1,8 @@
 return function(env, shared)
-    if shared.__basalt_actor_runtime then
+    if shared.__prism_actor_runtime then
         env.getactor = function()
             for _, instance in game:GetDescendants() do
-                if instance:IsA("Actor") and env._instanceKey(instance) == shared.__basalt_actor_address then
+                if instance:IsA("Actor") and env._instanceKey(instance) == shared.__prism_actor_address then
                     return instance
                 end
             end
@@ -42,8 +42,8 @@ return function(env, shared)
         end
         return ran
     end
-    local channels = shared.__basalt_comm_channels or {}
-    shared.__basalt_comm_channels = channels
+    local channels = shared.__prism_comm_channels or {}
+    shared.__prism_comm_channels = channels
     env.create_comm_channel = function()
         local id = game:GetService("HttpService"):GenerateGUID(false)
         local event = Instance.new("BindableEvent")
@@ -97,8 +97,8 @@ return function(env, shared)
         assert(ok2, tostring(problem2 or problem))
         return true
     end
-    local hidden = shared.__basalt_stack_hidden or setmetatable({}, {__mode = "k"})
-    shared.__basalt_stack_hidden = hidden
+    local hidden = shared.__prism_stack_hidden or setmetatable({}, {__mode = "k"})
+    shared.__prism_stack_hidden = hidden
     env.setstackhidden = function(fn, state)
         assert(type(fn) == "function", "expected a function")
         hidden[fn] = state ~= false or nil

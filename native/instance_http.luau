@@ -1,5 +1,5 @@
 return function(env, shared, ownsCall, denyService)
-    if shared.__basalt_instance_http then return end
+    if shared.__prism_instance_http then return end
     local dataModel = game
     env._disableInstanceDirectAccess(dataModel)
     local mt = env.getrawmetatable(dataModel)
@@ -77,5 +77,5 @@ return function(env, shared, ownsCall, denyService)
     end
     env.setreadonly(mt, readonly)
     assert(ok, problem)
-    shared.__basalt_instance_http = {index=index, namecall=namecall, newindex=newindex, method=method}
+    shared.__prism_instance_http = {index=index, namecall=namecall, newindex=newindex, method=method}
 end

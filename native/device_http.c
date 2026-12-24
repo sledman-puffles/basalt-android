@@ -63,7 +63,7 @@ int device_fingerprint(char output[97], char* error, size_t error_size)
         for (unsigned i = 0; i < 16; ++i)
             normalized[i] = value[i] >= 'A' && value[i] <= 'F' ? value[i] + ('a' - 'A') : value[i];
         Sha384 hash;
-        static const char domain[] = "Basalt/Android/device/v1";
+        static const char domain[] = "Prism/Android/device/v1";
         sha384_init(&hash);
         sha384_update(&hash, domain, sizeof(domain));
         sha384_update(&hash, normalized, sizeof(normalized));
@@ -89,7 +89,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved)
     java_vm = vm;
     JNIEnv* env = NULL;
     if ((*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
-    jclass type = (*env)->FindClass(env, "com/roblox/client/startup/BasaltHttp");
+    jclass type = (*env)->FindClass(env, "com/roblox/client/startup/PrismHttp");
     if (type) isolated_http_class = (*env)->NewGlobalRef(env, type);
     if (isolated_http_class)
         isolated_http_execute = (*env)->GetStaticMethodID(env, isolated_http_class, "execute", "([B)[B");
@@ -98,7 +98,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved)
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         return JNI_ERR;
     }
-    type = (*env)->FindClass(env, "com/roblox/client/startup/BasaltEditorInput");
+    type = (*env)->FindClass(env, "com/roblox/client/startup/PrismEditorInput");
     if (type) editor_input_class = (*env)->NewGlobalRef(env, type);
     if (editor_input_class)
         editor_input_exchange = (*env)->GetStaticMethodID(env, editor_input_class, "exchange", "(FFFFFFZ)[F");
@@ -107,7 +107,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved)
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         return JNI_ERR;
     }
-    type = (*env)->FindClass(env, "com/roblox/client/startup/BasaltInputSimulation");
+    type = (*env)->FindClass(env, "com/roblox/client/startup/PrismInputSimulation");
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (type) input_class = (*env)->NewGlobalRef(env, type);
     if (input_class) {
@@ -289,7 +289,7 @@ int device_setclipboard(const char* text, size_t length, char* error, size_t err
     if (!string_ctor || !plain_text || !set_clip) goto clipboard_done;
     jbyteArray bytes = (*env)->NewByteArray(env, (jsize)length);
     jstring utf8 = (*env)->NewStringUTF(env, "UTF-8");
-    jstring label = (*env)->NewStringUTF(env, "Basalt");
+    jstring label = (*env)->NewStringUTF(env, "Prism");
     if (!bytes || !utf8 || !label) goto clipboard_done;
     if (length) (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte*)text);
     if ((*env)->ExceptionCheck(env)) goto clipboard_done;
@@ -520,7 +520,7 @@ int device_open_discord_invite(char* error, size_t error_size)
     jmethodID flags = (*env)->GetMethodID(env, intent_class, "addFlags", "(I)Landroid/content/Intent;");
     jmethodID start = (*env)->GetMethodID(env, context_class, "startActivity", "(Landroid/content/Intent;)V");
     if (!parse || !construct || !flags || !start) goto done;
-    jstring address = (*env)->NewStringUTF(env, "https://discord.gg/basalt");
+    jstring address = (*env)->NewStringUTF(env, "https://discord.gg/prism");
     jstring action = (*env)->NewStringUTF(env, "android.intent.action.VIEW");
     if (!address || !action) goto done;
     jobject uri = (*env)->CallStaticObjectMethod(env, uri_class, parse, address);

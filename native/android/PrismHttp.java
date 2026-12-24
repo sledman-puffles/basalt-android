@@ -38,7 +38,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Executor HTTP is deliberately independent of the application's cookie store. */
-public final class BasaltHttp {
+public final class PrismHttp {
     private static final int MAX_BODY = 8 * 1024 * 1024;
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
         .cookieJar(CookieJar.NO_COOKIES)
@@ -54,7 +54,7 @@ public final class BasaltHttp {
     private static final OkHttpClient SOCKET_CLIENT = CLIENT.newBuilder()
         .followRedirects(true).followSslRedirects(true).build();
 
-    private BasaltHttp() {}
+    private PrismHttp() {}
 
     private static JSONObject cryptoOperation(JSONObject options) throws Exception {
         String operation = options.getString("Operation");

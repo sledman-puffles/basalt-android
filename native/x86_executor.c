@@ -43,49 +43,49 @@
 #define TAG_TABLE 6
 #define TAG_FUNCTION 7
 
-/* Linux channel/workspace paths, initialised from BASALT_DATA_DIR or
-   XDG_DATA_HOME/basalt (default $HOME/.local/share/basalt). */
-static char basalt_channel_dir[512];
-static char basalt_in_dir[560];
-static char basalt_out_dir[560];
-static char basalt_workspace_dir[560];
-static char basalt_autoexec_dir[600];
-static char basalt_log_path[560];
-static char basalt_session_path[560];
-#define CHANNEL basalt_channel_dir
-#define IN_DIR basalt_in_dir
-#define OUT_DIR basalt_out_dir
-#define SESSION basalt_session_path
-#define LOG_PATH basalt_log_path
-#define WORKSPACE basalt_workspace_dir
-#define AUTOEXEC basalt_autoexec_dir
+/* Linux channel/workspace paths, initialised from PRISM_DATA_DIR or
+   XDG_DATA_HOME/prism (default $HOME/.local/share/prism). */
+static char prism_channel_dir[512];
+static char prism_in_dir[560];
+static char prism_out_dir[560];
+static char prism_workspace_dir[560];
+static char prism_autoexec_dir[600];
+static char prism_log_path[560];
+static char prism_session_path[560];
+#define CHANNEL prism_channel_dir
+#define IN_DIR prism_in_dir
+#define OUT_DIR prism_out_dir
+#define SESSION prism_session_path
+#define LOG_PATH prism_log_path
+#define WORKSPACE prism_workspace_dir
+#define AUTOEXEC prism_autoexec_dir
 
 static uint64_t full_caps_mask = ~(uint64_t)0;
 static uint64_t identity_caps_mask = 0x203fffffffffff3fULL;
 
 static void init_paths(void) {
     char root[400];
-    const char* base = getenv("BASALT_DATA_DIR");
+    const char* base = getenv("PRISM_DATA_DIR");
     if (base && base[0]) {
         snprintf(root, sizeof(root), "%s", base);
     } else {
         const char* xdg = getenv("XDG_DATA_HOME");
-        if (xdg && xdg[0]) snprintf(root, sizeof(root), "%s/basalt", xdg);
+        if (xdg && xdg[0]) snprintf(root, sizeof(root), "%s/prism", xdg);
         else {
             const char* home = getenv("HOME");
             if (!home || !home[0]) home = "/tmp";
-            snprintf(root, sizeof(root), "%s/.local/share/basalt", home);
+            snprintf(root, sizeof(root), "%s/.local/share/prism", home);
         }
     }
     size_t n = strlen(root);
     while (n > 1 && root[n - 1] == '/') root[--n] = 0;
-    snprintf(CHANNEL, sizeof(basalt_channel_dir), "%s/channel", root);
-    snprintf(IN_DIR, sizeof(basalt_in_dir), "%s/channel/in", root);
-    snprintf(OUT_DIR, sizeof(basalt_out_dir), "%s/channel/out", root);
-    snprintf(SESSION, sizeof(basalt_session_path), "%s/channel/out/session.txt", root);
-    snprintf(LOG_PATH, sizeof(basalt_log_path), "%s/channel/out/log.txt", root);
-    snprintf(WORKSPACE, sizeof(basalt_workspace_dir), "%s/workspace", root);
-    snprintf(AUTOEXEC, sizeof(basalt_autoexec_dir), "%s/workspace/autoexec", root);
+    snprintf(CHANNEL, sizeof(prism_channel_dir), "%s/channel", root);
+    snprintf(IN_DIR, sizeof(prism_in_dir), "%s/channel/in", root);
+    snprintf(OUT_DIR, sizeof(prism_out_dir), "%s/channel/out", root);
+    snprintf(SESSION, sizeof(prism_session_path), "%s/channel/out/session.txt", root);
+    snprintf(LOG_PATH, sizeof(prism_log_path), "%s/channel/out/log.txt", root);
+    snprintf(WORKSPACE, sizeof(prism_workspace_dir), "%s/workspace", root);
+    snprintf(AUTOEXEC, sizeof(prism_autoexec_dir), "%s/workspace/autoexec", root);
 }
 
 typedef struct { uint64_t value; uint32_t extra, tag; } Value;
@@ -153,6 +153,7 @@ static int autoexec_bootstrapped;
 static int64_t completion_ready_at;
 static int64_t ready_at;
 static int ready_written;
+/* 1 = internal (full, preload), 0 = external (limited, direct-only). */
 static int internal_mode;
 #define READY_WARMUP_MS 3000
 
@@ -163,7 +164,7 @@ static int64_t monotonic_ms(void) {
 }
 
 static void report(const char* format, ...) {
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     va_list args;
     va_start(args, format);
     FILE* log = fopen(LOG_PATH, "a");
@@ -471,7 +472,7 @@ static void run_scheduled(void* L, void* ud) {
     set_identity(L, ctx);
     /* The wrapper catches scheduler setup errors inside the VM, so a C++
        Lua exception never unwinds through this host library. */
-    ctx->load_status = load_source_chunk(L, "=basalt.pcall", call_wrapper_source, NULL);
+    ctx->load_status = load_source_chunk(L, "=prism.pcall", call_wrapper_source, NULL);
     if (ctx->load_status) return;
     ctx->load_status = load_source_chunk(L, "=decode.scheduler", scheduler_source, NULL);
     if (ctx->load_status) return;
@@ -509,7 +510,7 @@ static const char direct_wrapper_source[] =
 
 static void run_direct(void* L, void* ud) {
     struct command_context* ctx = ud;
-    ctx->load_status = load_source_chunk(L, "=basalt.pcall", direct_wrapper_source, NULL);
+    ctx->load_status = load_source_chunk(L, "=prism.pcall", direct_wrapper_source, NULL);
     if (ctx->load_status) return;
     ctx->load_status = load_chunk(L, "=decode", ctx->data, ctx->size, donor_env);
     if (ctx->load_status != 0) {
@@ -636,8 +637,8 @@ static void process_command(void* L, const char* token) {
         free(data);
         return;
     }
-    if (mode == 2 && internal_mode) {
-        write_result(stem, "load status=2\nscheduled mode is disabled in internal mode\nrequest completed status=2\n");
+    if (mode == 2 && !internal_mode) {
+        write_result(stem, "load status=2\nscheduled mode is disabled in external mode\nrequest completed status=2\n");
         free(data);
         return;
     }
@@ -843,11 +844,11 @@ static void scan_channel(void* L, void* callee_slot) {
            script's capabilities. */
         if (!donor_env && !capture_donor(L, callee_slot)) break;
         if (*(uintptr_t*)((uint8_t*)L + L_GLOBAL) != donor_global) break;
-        if (!internal_mode) bootstrap_autoexec(L);
+        if (internal_mode) bootstrap_autoexec(L);
         process_command(L, entry->d_name);
     }
     closedir(dir);
-    if (!internal_mode && donor_env && !autoexec_bootstrapped &&
+    if (internal_mode && donor_env && !autoexec_bootstrapped &&
         *(uintptr_t*)((uint8_t*)L + L_GLOBAL) == donor_global)
         bootstrap_autoexec(L);
 }
@@ -860,7 +861,7 @@ static unsigned call_count;
 void x86_callint_detour(void* L, void* func) {
     if (!channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
     ++call_count;
-    unsigned mask = internal_mode ? 63u : 1023u;
+    unsigned mask = internal_mode ? 1023u : 63u;
     if (call_count != 1) {
         if (!donor_env) {
             if ((call_count & 15u) != 0) return;
@@ -875,7 +876,7 @@ void x86_callint_detour(void* L, void* func) {
 
 void x86_hook_detour(void* L, void* from) {
     (void)from;
-    if (internal_mode || !channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
+    if (!internal_mode || !channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
     ++resume_count;
     if (resume_count < 256 || (resume_count & 63) != 0) return;
     if (!donor_env) return; /* the callint path captures and validates the env */
@@ -886,8 +887,8 @@ void x86_hook_detour(void* L, void* from) {
 
 int x86_executor_start(void) {
     init_paths();
-    const char* mode_env = getenv("BASALT_MODE");
-    internal_mode = mode_env && (strcmp(mode_env, "internal") == 0 || strcmp(mode_env, "stealth") == 0);
+    const char* mode_env = getenv("PRISM_MODE");
+    internal_mode = mode_env && strcmp(mode_env, "internal") == 0;
     mkdir(CHANNEL, 0777);
     mkdir(IN_DIR, 0777);
     mkdir(OUT_DIR, 0777);
@@ -905,10 +906,10 @@ int x86_executor_start(void) {
     FILE* session = fopen(SESSION, "w");
     if (session) {
         fprintf(session, "pid=%d\nprotocol=3\nloader=engine-native\nschedule=%d\nmode=%s\nvm=game\n",
-                getpid(), internal_mode ? 0 : 1, internal_mode ? "internal" : "external");
+                getpid(), internal_mode ? 1 : 0, internal_mode ? "internal" : "external");
         fclose(session);
     }
-    if (!internal_mode) {
+    if (internal_mode) {
         if (hook_x86_inline(g_engine.resume_entry, (void*)x86_hook_detour, 16) != HOOK_OK) {
             report("x86 dispatch hook failed");
             return -1;
@@ -919,7 +920,7 @@ int x86_executor_start(void) {
     /* luaD_callint: prologue ends mid-instruction at 16; steal 14 bytes. */
     if (hook_x86_inline((uint64_t)g_engine.luaD_callint, (void*)x86_callint_detour, 14) != HOOK_OK) {
         report("x86 callint hook failed");
-        if (internal_mode) return -1;
+        return -1;
     }
     channel_ready = 1;
     report("x86 dispatch hook ready: mode=%s engine=0x%llx resume=0x%llx",

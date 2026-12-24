@@ -15,12 +15,12 @@ import java.io.File;
 import java.lang.ref.WeakReference;
 
 /** Explain shared workspace access once; Android remains responsible for granting it. */
-public final class BasaltWorkspaceAccess implements DialogInterface.OnClickListener, Runnable {
+public final class PrismWorkspaceAccess implements DialogInterface.OnClickListener, Runnable {
     private static final String SEEN = "workspace_access_prompted_v1";
     private static AlertDialog current;
     private final WeakReference<Activity> owner;
 
-    private BasaltWorkspaceAccess(Activity activity) { owner = new WeakReference<>(activity); }
+    private PrismWorkspaceAccess(Activity activity) { owner = new WeakReference<>(activity); }
 
     private static boolean allowed() {
         try { return (Boolean)Environment.class.getMethod("isExternalStorageManager").invoke(null); }
@@ -29,7 +29,7 @@ public final class BasaltWorkspaceAccess implements DialogInterface.OnClickListe
 
     public static boolean showOnce(Activity activity) {
         if (activity.isFinishing()) return true;
-        BasaltInputSimulation.attach(activity);
+        PrismInputSimulation.attach(activity);
         // Android 10 uses the app workspace and has no all-files settings page.
         if (Build.VERSION.SDK_INT < 30) return false;
         if (current != null) {
@@ -38,16 +38,16 @@ public final class BasaltWorkspaceAccess implements DialogInterface.OnClickListe
             current = null;
         }
         if (allowed()) {
-            File directory = new File(Environment.getExternalStorageDirectory(), "Basalt/workspace");
-            if (!directory.isDirectory() && !directory.mkdirs()) Log.w("BasaltStorage", "Shared workspace could not be created");
+            File directory = new File(Environment.getExternalStorageDirectory(), "Prism/workspace");
+            if (!directory.isDirectory() && !directory.mkdirs()) Log.w("PrismStorage", "Shared workspace could not be created");
             return false;
         }
-        SharedPreferences prefs = activity.getSharedPreferences("basalt_startup", 0);
+        SharedPreferences prefs = activity.getSharedPreferences("prism_startup", 0);
         if (prefs.getBoolean(SEEN, false)) return false;
-        BasaltWorkspaceAccess callback = new BasaltWorkspaceAccess(activity);
+        PrismWorkspaceAccess callback = new PrismWorkspaceAccess(activity);
         AlertDialog dialog = new AlertDialog.Builder(activity)
-            .setTitle("Basalt workspace")
-            .setMessage("Allow file access to save scripts in Basalt/workspace, where your file manager can reach them.\n\nOn the next screen, enable Allow access to manage all files. You can choose Not now to keep using app-only storage.")
+            .setTitle("Prism workspace")
+            .setMessage("Allow file access to save scripts in Prism/workspace, where your file manager can reach them.\n\nOn the next screen, enable Allow access to manage all files. You can choose Not now to keep using app-only storage.")
             .setPositiveButton("Allow access", callback)
             .setNegativeButton("Not now", callback)
             .setCancelable(false).create();
@@ -56,7 +56,7 @@ public final class BasaltWorkspaceAccess implements DialogInterface.OnClickListe
             dialog.show();
             current = dialog;
         } catch (android.view.WindowManager.BadTokenException error) {
-            Log.w("BasaltStorage", "Waiting for a usable startup window");
+            Log.w("PrismStorage", "Waiting for a usable startup window");
         }
         return true;
     }
@@ -74,7 +74,7 @@ public final class BasaltWorkspaceAccess implements DialogInterface.OnClickListe
                 return;
             }
         }
-        activity.getSharedPreferences("basalt_startup", 0).edit().putBoolean(SEEN, true).commit();
+        activity.getSharedPreferences("prism_startup", 0).edit().putBoolean(SEEN, true).commit();
         if (which != DialogInterface.BUTTON_POSITIVE) activity.getWindow().getDecorView().post(this);
     }
 
@@ -82,10 +82,10 @@ public final class BasaltWorkspaceAccess implements DialogInterface.OnClickListe
         Activity activity = owner.get();
         if (activity == null || activity.isFinishing()) return;
         try {
-            Class.forName("com.roblox.client.startup.BasaltUpdates")
+            Class.forName("com.roblox.client.startup.PrismUpdates")
                 .getMethod("showOnce", Activity.class).invoke(null, activity);
         } catch (ReflectiveOperationException error) {
-            Log.w("BasaltStorage", "Could not continue startup prompts", error);
+            Log.w("PrismStorage", "Could not continue startup prompts", error);
         }
     }
 }

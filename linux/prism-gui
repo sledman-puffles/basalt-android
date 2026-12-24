@@ -1,0 +1,2178 @@
+#!/usr/bin/env python3
+"""Prism: Linux desktop window for Prism.
+
+The layout follows the Synapse X-style Relapse UI:
+custom title bar, script tabs, dark code editor, scripts sidebar, and a
+bottom action row. The underlying actions use the local Prism CLI.
+"""
+
+from __future__ import annotations
+
+import bisect
+import os
+import re
+import subprocess
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+try:
+    import tkinter as tk
+    import tkinter.font as tkfont
+    from tkinter import ttk
+except ImportError:
+    print("Tkinter is missing. Install your distribution's python3-tk package.", file=sys.stderr)
+    raise SystemExit(1)
+
+CLI = Path(__file__).resolve().with_name("prism")
+
+# ---- Palette (Synapse X / Relapse style) -----------------------------------
+
+WINDOW_BG = "#242424"
+WINDOW_BORDER = "#181818"
+TITLEBAR_BG = "#262626"
+TITLEBAR_BORDER = "#1b1b1b"
+TITLE_TEXT = "#e4e4e4"
+TABBAR_BG = "#202020"
+TAB_BG = "#202020"
+TAB_ACTIVE = "#2c2c2c"
+TAB_BORDER = "#191919"
+ORANGE = "#d47a2a"
+ORANGE_BRIGHT = "#e07d29"
+TAB_TEXT = "#b5b5b5"
+ACTIVE_TEXT = "#f0f0f0"
+WIN_BTN_FG = "#b8b8b8"
+
+EDITOR_BG = "#1e1e1e"
+EDITOR_FG = "#dcdcdc"
+CURRENT_LINE = "#252525"
+LINE_NUM = "#787878"
+CURRENT_LINE_NUM = "#9e9e9e"
+GUTTER_BORDER = "#2b2b2b"
+SELECTION = "#2d3b4d"
+KEYWORD = "#569cd6"
+STRING = "#ce9178"
+COMMENT = "#6a9955"
+NUMBER = "#b5cea8"
+FUNCTION = "#dcdcaa"
+TYPE = "#4ec9b0"
+OPERATOR = "#b4b4b4"
+
+SIDEBAR_BG = "#2c2c2c"
+SIDEBAR_HEADER = "#262626"
+SIDEBAR_BORDER = "#1b1b1b"
+SIDEBAR_TEXT = "#cfcfcf"
+SIDEBAR_HOVER = "#363636"
+SIDEBAR_PLACEHOLDER = "#888888"
+
+BOTTOM_BG = "#232323"
+BOTTOM_BORDER = "#181818"
+BTN_BG = "#323232"
+BTN_HOVER = "#3d3d3d"
+BTN_PRESS = "#292929"
+BTN_FG = "#d6d6d6"
+BTN_BORDER = "#222222"
+BTN_BORDER_HOVER = "#464646"
+BTN_DISABLED_BG = "#292929"
+BTN_DISABLED_FG = "#6f6f6f"
+
+ONLINE = "#6ee7b7"
+WAITING = "#fcd34d"
+OFFLINE = "#fca5a5"
+MUTED = "#9a9a9a"
+
+CONSOLE_BG = "#1a1a1a"
+CONSOLE_HEADER = "#232323"
+
+TONE_COLORS = {
+    "idle": OFFLINE,
+    "busy": WAITING,
+    "ok": ONLINE,
+    "warn": WAITING,
+    "error": OFFLINE,
+}
+TONE_SHORT = {
+    "idle": "Offline",
+    "busy": "Waiting",
+    "warn": "Waiting",
+    "error": "Error",
+}
+
+UI_FONT = "Noto Sans"
+MONO_FONT = "JetBrainsMono Nerd Font"
+
+KEYWORDS = (
+    "local|function|end|if|then|else|elseif|for|in|do|while|repeat|until|"
+    "return|break|continue|and|or|not|nil|true|false|export|type|typeof|self"
+)
+BUILTINS = (
+    "print|warn|error|pcall|xpcall|task|wait|spawn|delay|game|workspace|script|"
+    "loadstring|require|readfile|writefile|identifyexecutor|getgenv|getrenv|"
+    "setclipboard|tostring|tonumber|string|table|math|os|coroutine|tick|"
+    "select|pairs|ipairs|next|assert"
+)
+TOKEN_RE = re.compile(
+    r"(?P<comment>--\[\[.*?\]\]|--[^\n]*)"
+    r'|(?P<string>"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\')'
+    r"|(?P<number>\b(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?)\b)"
+    r"|(?P<keyword>\b(?:" + KEYWORDS + r")\b)"
+    r"|(?P<builtin>\b(?:" + BUILTINS + r")\b)"
+    r"|(?P<func>\b[A-Za-z_]\w*(?=\s*\())"
+    r"|(?P<operator>\.\.\.|\.\.|==|~=|<=|>=|[=+\-*/%^#<>~])",
+    re.DOTALL,
+)
+SYNTAX_TAGS = ("comment", "string", "number", "keyword", "builtin", "func", "operator")
+
+
+# ---- Helpers ---------------------------------------------------------------
+
+
+def ui(size: int, weight: str = "normal") -> tuple:
+    return (UI_FONT, size, weight)
+
+
+def mono(size: int, weight: str = "normal") -> tuple:
+    return (MONO_FONT, size, weight)
+
+
+def pick_font(families: set[str], choices: tuple[str, ...], fallback: str) -> str:
+    for choice in choices:
+        if choice in families:
+            return choice
+    return fallback
+
+
+def init_fonts(root: tk.Tk) -> None:
+    global UI_FONT, MONO_FONT
+    families = set(tkfont.families(root))
+    UI_FONT = pick_font(
+        families,
+        ("Noto Sans", "Cantarell", "Inter", "Liberation Sans", "DejaVu Sans"),
+        "TkDefaultFont",
+    )
+    MONO_FONT = pick_font(
+        families,
+        (
+            "JetBrains Mono",
+            "JetBrainsMono Nerd Font",
+            "Fira Code",
+            "Hack",
+            "Liberation Mono",
+            "DejaVu Sans Mono",
+        ),
+        "TkFixedFont",
+    )
+
+
+def init_styles(root: tk.Tk) -> None:
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    for orient in ("Vertical", "Horizontal"):
+        name = f"Prism.{orient}.TScrollbar"
+        sticky = "ns" if orient == "Vertical" else "ew"
+        try:
+            style.layout(
+                name,
+                [
+                    (
+                        f"{orient}.Scrollbar.trough",
+                        {
+                            "sticky": sticky,
+                            "children": [
+                                (
+                                    f"{orient}.Scrollbar.thumb",
+                                    {"expand": "1", "sticky": "nswe"},
+                                )
+                            ],
+                        },
+                    )
+                ],
+            )
+        except tk.TclError:
+            pass
+        style.configure(
+            name,
+            troughcolor=EDITOR_BG,
+            background="#3a3a3a",
+            bordercolor=EDITOR_BG,
+            darkcolor="#3a3a3a",
+            lightcolor="#3a3a3a",
+            arrowcolor=EDITOR_BG,
+            gripcount=0,
+            relief="flat",
+            width=8,
+        )
+        style.map(
+            name,
+            background=[("pressed", "#505050"), ("active", "#505050")],
+        )
+
+
+def rounded_points(x1: float, y1: float, x2: float, y2: float, radius: float) -> list[float]:
+    from math import cos, radians, sin
+
+    radius = max(0.0, min(radius, (x2 - x1) / 2, (y2 - y1) / 2))
+    steps = 5
+    points: list[float] = []
+    corners = (
+        (x1 + radius, y1 + radius, 180, 270),
+        (x2 - radius, y1 + radius, 270, 360),
+        (x2 - radius, y2 - radius, 0, 90),
+        (x1 + radius, y2 - radius, 90, 180),
+    )
+    for cx, cy, start, end in corners:
+        for step in range(steps + 1):
+            angle = radians(start + (end - start) * step / steps)
+            points.extend((cx + radius * cos(angle), cy + radius * sin(angle)))
+    return points
+
+
+def rounded_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
+                 radius: float, **kwargs) -> int:
+    return canvas.create_polygon(rounded_points(x1, y1, x2, y2, radius), **kwargs)
+
+
+def shorten(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)] + "…"
+
+
+# ---- Custom widgets --------------------------------------------------------
+
+
+class PrismButton(tk.Canvas):
+    STYLES = {
+        "action": {
+            "bg": BTN_BG,
+            "hover": BTN_HOVER,
+            "press": BTN_PRESS,
+            "fg": BTN_FG,
+            "border": BTN_BORDER,
+            "hover_border": BTN_BORDER_HOVER,
+            "radius": 7,
+        },
+        "selected": {
+            "bg": "#3b3b3b",
+            "hover": "#464646",
+            "press": "#343434",
+            "fg": "#ffffff",
+            "border": ORANGE,
+            "hover_border": ORANGE,
+            "radius": 7,
+        },
+        "win": {
+            "bg": None,
+            "hover": "#363636",
+            "press": "#2e2e2e",
+            "fg": WIN_BTN_FG,
+            "hover_fg": "#ffffff",
+            "border": None,
+            "hover_border": "#484848",
+            "radius": 6,
+        },
+        "tabclose": {
+            "bg": None,
+            "hover": "#3c3c3c",
+            "press": "#333333",
+            "fg": "#8f8f8f",
+            "hover_fg": "#ffffff",
+            "border": None,
+            "hover_border": None,
+            "radius": 5,
+        },
+        "addtab": {
+            "bg": None,
+            "hover": "#2d2d2d",
+            "press": "#262626",
+            "fg": "#c4c4c4",
+            "hover_fg": "#ffffff",
+            "border": None,
+            "hover_border": None,
+            "radius": 6,
+        },
+    }
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        text: str,
+        command=None,
+        *,
+        kind: str = "action",
+        width: int | None = None,
+        height: int = 30,
+        padding: int = 14,
+        font: tuple | None = None,
+    ) -> None:
+        self._parent_bg = parent.cget("background")
+        super().__init__(
+            parent,
+            width=width or 40,
+            height=height,
+            background=self._parent_bg,
+            highlightthickness=0,
+            borderwidth=0,
+            cursor="hand2",
+        )
+        self._text = text
+        self.command = command
+        self._kind = kind
+        self._font = font or ui(9)
+        self._height = height
+        self._padding = padding
+        if width is None:
+            measured = tkfont.Font(font=self._font).measure(text)
+            width = measured + padding * 2
+        self._width = max(width, 12)
+        self.configure(width=self._width)
+        self._hover = False
+        self._pressed = False
+        self._disabled = False
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def _draw(self) -> None:
+        width = self._width
+        height = max(self._height, self.winfo_height() if self.winfo_height() > 1 else 0)
+        self.delete("all")
+        style = self.STYLES.get(self._kind, self.STYLES["action"])
+        if self._disabled:
+            if style["bg"] is None:
+                fill = None
+                outline = None
+            else:
+                fill = BTN_DISABLED_BG
+                outline = BTN_BORDER
+            text_fill = BTN_DISABLED_FG
+        else:
+            fill = style["press"] if self._pressed else (style["hover"] if self._hover else style["bg"])
+            outline = style["hover_border"] if self._hover else style["border"]
+            text_fill = style.get("hover_fg", style["fg"]) if self._hover else style["fg"]
+        if fill is not None or outline:
+            rounded_rect(
+                self,
+                1,
+                1,
+                width - 1,
+                height - 1,
+                style["radius"],
+                fill=fill if fill is not None else self._parent_bg,
+                outline=outline or "",
+                width=1,
+            )
+        self.create_text(
+            width / 2,
+            height / 2 - (1 if self._pressed and self._hover else 0),
+            text=self._text,
+            fill=text_fill,
+            font=self._font,
+        )
+
+    def _on_enter(self, _event: tk.Event) -> None:
+        if not self._disabled:
+            self._hover = True
+            self._draw()
+
+    def _on_leave(self, _event: tk.Event) -> None:
+        self._hover = False
+        self._pressed = False
+        self._draw()
+
+    def _on_press(self, _event: tk.Event) -> None:
+        if not self._disabled:
+            self._pressed = True
+            self._draw()
+
+    def _on_release(self, event: tk.Event) -> None:
+        if self._disabled or not self._pressed:
+            return
+        self._pressed = False
+        inside = 0 <= event.x <= self._width and 0 <= event.y <= self._height
+        self._draw()
+        if inside and self.command:
+            self.command()
+
+    def set_disabled(self, disabled: bool) -> None:
+        self._disabled = disabled
+        self._hover = False
+        self._pressed = False
+        self.configure(cursor="" if disabled else "hand2")
+        self._draw()
+
+    def set_kind(self, kind: str) -> None:
+        self._kind = kind
+        self._draw()
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self._draw()
+
+
+class LogoMark(tk.Canvas):
+    def __init__(self, parent: tk.Misc, command=None) -> None:
+        parent_bg = parent.cget("background")
+        super().__init__(
+            parent,
+            width=24,
+            height=20,
+            background=parent_bg,
+            highlightthickness=0,
+            borderwidth=0,
+            cursor="hand2",
+        )
+        w, h = 24.0, 20.0
+        self.create_line(
+            w * 0.24, h * 0.84,
+            w * 0.24, h * 0.18,
+            w * 0.60, h * 0.18,
+            w * 0.60, h * 0.52,
+            w * 0.24, h * 0.52,
+            fill="#ececec",
+            width=2,
+            capstyle="projecting",
+            joinstyle="miter",
+        )
+        self.create_polygon(
+            w * 0.65, h * 0.24,
+            w * 0.88, h * 0.24,
+            w * 0.77, h * 0.52,
+            fill="",
+            outline=ORANGE_BRIGHT,
+            width=2,
+        )
+        if command:
+            self.bind("<Button-1>", lambda _e: command())
+
+
+class CodeEditor(tk.Frame):
+    def __init__(self, parent: tk.Misc, mono_font: str) -> None:
+        super().__init__(parent, background=EDITOR_BG, highlightthickness=0, borderwidth=0)
+        self._mono = mono_font
+        self._code_font = tkfont.Font(family=mono_font, size=11)
+        self._gutter_font = tkfont.Font(family=mono_font, size=11)
+        self._highlight_job: str | None = None
+        self._lines_job: str | None = None
+
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(2, weight=1)
+
+        self.gutter = tk.Text(
+            self,
+            width=4,
+            padx=6,
+            pady=6,
+            background=EDITOR_BG,
+            foreground=LINE_NUM,
+            insertbackground=EDITOR_BG,
+            selectbackground=EDITOR_BG,
+            relief=tk.FLAT,
+            borderwidth=0,
+            highlightthickness=0,
+            wrap=tk.NONE,
+            state=tk.DISABLED,
+            cursor="arrow",
+            font=self._gutter_font,
+            spacing1=0,
+            spacing2=0,
+            spacing3=0,
+            takefocus=0,
+        )
+        self.gutter.grid(row=0, column=0, sticky="ns")
+
+        border = tk.Frame(self, background=GUTTER_BORDER, width=1)
+        border.grid(row=0, column=1, sticky="ns")
+
+        self.text = tk.Text(
+            self,
+            width=1,
+            wrap=tk.NONE,
+            undo=True,
+            background=EDITOR_BG,
+            foreground=EDITOR_FG,
+            insertbackground="#ffffff",
+            insertwidth=2,
+            selectbackground=SELECTION,
+            selectforeground="#ffffff",
+            relief=tk.FLAT,
+            borderwidth=0,
+            highlightthickness=0,
+            padx=8,
+            pady=6,
+            font=self._code_font,
+            spacing1=0,
+            spacing2=0,
+            spacing3=0,
+            tabs=(self._code_font.measure("    "),),
+        )
+        self.text.grid(row=0, column=2, sticky="nsew")
+
+        self.vbar = ttk.Scrollbar(
+            self,
+            orient=tk.VERTICAL,
+            command=self._scroll,
+            style="Prism.Vertical.TScrollbar",
+        )
+        self.vbar.grid(row=0, column=3, sticky="ns")
+        self.hbar = ttk.Scrollbar(
+            self,
+            orient=tk.HORIZONTAL,
+            command=self.text.xview,
+            style="Prism.Horizontal.TScrollbar",
+        )
+        self.hbar.grid(row=1, column=2, sticky="ew")
+
+        self.text.configure(
+            yscrollcommand=self._on_yscroll,
+            xscrollcommand=self.hbar.set,
+        )
+
+        self._tag_setup()
+        for widget in (self.text, self.gutter):
+            widget.bind("<MouseWheel>", self._on_mousewheel)
+            widget.bind("<Button-4>", self._on_mousewheel)
+            widget.bind("<Button-5>", self._on_mousewheel)
+        self.text.bind("<<Modified>>", self._on_modified)
+        self.text.bind("<KeyRelease>", self._on_cursor_move)
+        self.text.bind("<ButtonRelease-1>", self._on_cursor_move)
+        self.text.bind("<Tab>", self._on_tab)
+
+        self.set_text("")
+
+    def _tag_setup(self) -> None:
+        self.text.tag_configure("current_line", background=CURRENT_LINE)
+        self.text.tag_configure("comment", foreground=COMMENT)
+        self.text.tag_configure("string", foreground=STRING)
+        self.text.tag_configure("number", foreground=NUMBER)
+        self.text.tag_configure("keyword", foreground=KEYWORD)
+        self.text.tag_configure("builtin", foreground=TYPE)
+        self.text.tag_configure("func", foreground=FUNCTION)
+        self.text.tag_configure("operator", foreground=OPERATOR)
+        self.gutter.tag_configure("current_num", foreground=CURRENT_LINE_NUM, background=CURRENT_LINE)
+
+    # -- scrolling and mouse wheel --
+
+    def _on_yscroll(self, first: str, last: str) -> None:
+        self.vbar.set(first, last)
+        self.gutter.yview_moveto(first)
+
+    def _scroll(self, *args) -> None:
+        self.text.yview(*args)
+
+    def _on_mousewheel(self, event: tk.Event) -> str:
+        if getattr(event, "num", None) == 4:
+            delta = -2
+        elif getattr(event, "num", None) == 5:
+            delta = 2
+        elif getattr(event, "delta", 0):
+            raw_delta = event.delta
+            delta = -1 * int(raw_delta / 120) if abs(raw_delta) >= 120 else (-1 if raw_delta > 0 else 1)
+        else:
+            delta = 0
+        if delta:
+            self.text.yview_scroll(delta, "units")
+        return "break"
+
+    # -- editing callbacks --
+
+    def _on_tab(self, _event: tk.Event) -> str:
+        self.text.insert("insert", "    ")
+        return "break"
+
+    def _on_modified(self, _event: tk.Event) -> None:
+        if self.text.edit_modified():
+            self.text.edit_modified(False)
+            self._schedule_highlights()
+
+    def _on_cursor_move(self, _event: tk.Event) -> None:
+        self._update_current_line()
+
+    def _schedule_highlights(self) -> None:
+        if self._lines_job is not None:
+            self.after_cancel(self._lines_job)
+        if self._highlight_job is not None:
+            self.after_cancel(self._highlight_job)
+        self._lines_job = self.after(20, self._update_lines)
+        self._highlight_job = self.after(120, self._highlight_code)
+
+    # -- line numbers, syntax, active line --
+
+    def _update_lines(self) -> None:
+        self._lines_job = None
+        line_count = int(self.text.index("end-1c").split(".")[0])
+        numbers = "\n".join(str(number) for number in range(1, line_count + 1))
+        self.gutter.configure(state=tk.NORMAL)
+        self.gutter.delete("1.0", tk.END)
+        self.gutter.insert("1.0", numbers)
+        self.gutter.configure(
+            state=tk.DISABLED,
+            width=max(4, len(str(line_count)) + 1),
+        )
+        self.gutter.yview_moveto(self.text.yview()[0])
+        self._update_current_line()
+
+    def _highlight_code(self) -> None:
+        self._highlight_job = None
+        content = self.text.get("1.0", "end-1c")
+        for tag in SYNTAX_TAGS:
+            self.text.tag_remove(tag, "1.0", "end")
+        line_starts = [0]
+        for index, char in enumerate(content):
+            if char == "\n":
+                line_starts.append(index + 1)
+
+        def to_index(offset: int) -> str:
+            line = bisect.bisect_right(line_starts, offset) - 1
+            return f"{line + 1}.{offset - line_starts[line]}"
+
+        for match in TOKEN_RE.finditer(content):
+            kind = match.lastgroup
+            if kind is None or match.start() == match.end():
+                continue
+            self.text.tag_add(kind, to_index(match.start()), to_index(match.end()))
+        self._update_current_line()
+
+    def _update_current_line(self) -> None:
+        self.text.tag_remove("current_line", "1.0", "end")
+        self.gutter.tag_remove("current_num", "1.0", "end")
+        try:
+            line_no = self.text.index("insert").split(".")[0]
+            self.text.tag_add("current_line", "insert linestart", "insert lineend +1c")
+            self.text.tag_lower("current_line")
+            self.gutter.tag_add("current_num", f"{line_no}.0", f"{line_no}.end")
+        except tk.TclError:
+            pass
+
+    # -- public helpers --
+
+    def get(self) -> str:
+        return self.text.get("1.0", "end-1c")
+
+    def set_text(self, content: str) -> None:
+        if self._lines_job is not None:
+            self.after_cancel(self._lines_job)
+            self._lines_job = None
+        if self._highlight_job is not None:
+            self.after_cancel(self._highlight_job)
+            self._highlight_job = None
+        self.text.delete("1.0", tk.END)
+        self.text.insert("1.0", content)
+        self.text.edit_reset()
+        self.text.edit_modified(False)
+        self._update_lines()
+        self._highlight_code()
+        self.text.mark_set("insert", "1.0")
+        self._update_current_line()
+
+    def clear(self) -> None:
+        self.text.delete("1.0", tk.END)
+        self.text.edit_modified(False)
+        self._update_lines()
+        self._highlight_code()
+
+    def focus(self) -> None:
+        self.text.focus_set()
+
+    def bind_shortcut(self, sequence: str, callback) -> None:
+        self.text.bind(sequence, callback)
+
+
+@dataclass
+class ScriptTab:
+    title: str
+    editor: CodeEditor
+    path: Path | None = None
+
+
+# ---- Main window -----------------------------------------------------------
+
+
+class PrismWindow:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.busy = False
+        self.running = False
+        self._tone = "idle"
+        self._rolled = False
+        self._restore_size: tuple[int, int] | None = None
+        self._drag_offset: tuple[int, int] | None = None
+        self._resize_start: tuple[int, int, int, int, int, int] | None = None
+        self._task_description = ""
+        self.options_window: tk.Toplevel | None = None
+        self.about_window: tk.Toplevel | None = None
+        self.file_dialog: tk.Toplevel | None = None
+        self.opt_backend_buttons: dict[str, PrismButton] = {}
+        self.opt_mode_buttons: dict[str, PrismButton] = {}
+        self.opt_refresh_button: PrismButton | None = None
+        self.opt_stop_button: PrismButton | None = None
+
+        self.backend = tk.StringVar(value="nightcap")
+        self.mode = tk.StringVar(value="internal")
+        self.status = tk.StringVar(value="Stopped")
+        self.status_short = tk.StringVar(value="Offline")
+        self.mode_info = tk.StringVar()
+        self.scripts_label = tk.StringVar(value="Scripts:")
+
+        self.tabs: list[ScriptTab] = []
+        self.active_idx = -1
+        self._active_editor: CodeEditor | None = None
+        self.next_script_num = 2
+        self.console_visible = False
+        self._has_output = False
+
+        root.title("Prism")
+        root.overrideredirect(True)
+        root.configure(background=WINDOW_BORDER)
+        self._center_window(900, 540)
+
+        self.shell = tk.Frame(root, background=WINDOW_BG)
+        self.shell.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+        self.shell.grid_rowconfigure(2, weight=1)
+        self.shell.grid_columnconfigure(0, weight=1)
+
+        self.build_titlebar(self.shell)
+        self.build_tabbar(self.shell)
+        self.build_main(self.shell)
+        self.build_bottom_bar(self.shell)
+        self.build_resize_grip(self.shell)
+
+        self.mode.trace_add("write", lambda *_: self.mode_changed())
+        self.backend.trace_add("write", lambda *_: self.backend_changed())
+
+        self.new_tab(title="Script")
+        self.mode_changed()
+        self.backend_changed()
+        self.set_status("Stopped", "idle")
+
+        self.root.bind("<Control-Return>", self.on_ctrl_enter)
+        self.root.bind("<Control-KP_Enter>", self.on_ctrl_enter)
+        self.root.bind("<F5>", self.on_ctrl_enter)
+        self.root.bind("<Control-s>", self.on_ctrl_s)
+        self.root.bind("<Control-o>", self.on_ctrl_o)
+        self.root.after(100, self._focus_initial)
+
+    def _focus_initial(self) -> None:
+        if self.root.winfo_exists():
+            self.root.focus_force()
+            if self._active_editor is not None:
+                self._active_editor.focus()
+
+    def _center_window(self, width: int, height: int) -> None:
+        screen_width = self.root.winfo_screenwidth()
+        screen_height = self.root.winfo_screenheight()
+        width = max(760, min(width, screen_width - 80))
+        height = max(440, min(height, screen_height - 100))
+        x = max(0, (screen_width - width) // 2)
+        y = max(0, (screen_height - height) // 2)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+
+    # -- window chrome --
+
+    def _bind_drag(self, widget: tk.Misc) -> None:
+        widget.bind("<ButtonPress-1>", self._start_drag, add="+")
+        widget.bind("<B1-Motion>", self._on_drag, add="+")
+        widget.bind("<ButtonRelease-1>", self._end_drag, add="+")
+
+    def _start_drag(self, event: tk.Event) -> None:
+        self._drag_offset = (
+            event.x_root - self.root.winfo_x(),
+            event.y_root - self.root.winfo_y(),
+        )
+
+    def _on_drag(self, event: tk.Event) -> None:
+        if self._drag_offset is None:
+            return
+        x = event.x_root - self._drag_offset[0]
+        y = event.y_root - self._drag_offset[1]
+        self.root.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+    def _end_drag(self, _event: tk.Event) -> None:
+        self._drag_offset = None
+
+    def _start_resize(self, event: tk.Event) -> None:
+        self._resize_start = (
+            event.x_root,
+            event.y_root,
+            self.root.winfo_width(),
+            self.root.winfo_height(),
+            self.root.winfo_x(),
+            self.root.winfo_y(),
+        )
+
+    def _on_resize(self, event: tk.Event) -> None:
+        if self._resize_start is None or self._rolled:
+            return
+        sx, sy, sw, sh, wx, wy = self._resize_start
+        width = max(760, sw + event.x_root - sx)
+        height = max(440, sh + event.y_root - sy)
+        self.root.geometry(f"{width}x{height}+{wx}+{wy}")
+
+    def toggle_rollup(self) -> None:
+        if self._rolled and self._restore_size is not None:
+            width, height = self._restore_size
+            x, y = self.root.winfo_x(), self.root.winfo_y()
+            self.root.geometry(f"{width}x{height}+{x}+{y}")
+            self._rolled = False
+            self._restore_size = None
+        else:
+            self._restore_size = (self.root.winfo_width(), self.root.winfo_height())
+            x, y = self.root.winfo_x(), self.root.winfo_y()
+            self.root.geometry(f"{self._restore_size[0]}x32+{x}+{y}")
+            self._rolled = True
+
+    def close_window(self) -> None:
+        for window in (self.options_window, self.about_window, self.file_dialog):
+            if window is not None and window.winfo_exists():
+                window.destroy()
+        self.root.destroy()
+
+    # -- layout builders --
+
+    def build_titlebar(self, parent: tk.Misc) -> None:
+        bar = tk.Frame(parent, background=TITLEBAR_BG, height=30)
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.pack_propagate(False)
+        tk.Frame(bar, background=TITLEBAR_BORDER, height=1).pack(side=tk.BOTTOM, fill=tk.X)
+
+        content = tk.Frame(bar, background=TITLEBAR_BG)
+        content.pack(fill=tk.BOTH, expand=True)
+        content.grid_rowconfigure(0, weight=1)
+        content.grid_columnconfigure(0, weight=1)
+        content.grid_columnconfigure(2, weight=1)
+
+        left = tk.Frame(content, background=TITLEBAR_BG)
+        left.grid(row=0, column=0, sticky="w", padx=(8, 0))
+        self.logo = LogoMark(left, command=self.show_about)
+        self.logo.pack(side=tk.LEFT, pady=4)
+        self.title_status = tk.Label(
+            left,
+            textvariable=self.status_short,
+            background=TITLEBAR_BG,
+            foreground=OFFLINE,
+            font=ui(8),
+        )
+        self.title_status.pack(side=tk.LEFT, padx=(6, 0), pady=5)
+
+        title = tk.Label(
+            content,
+            text="Prism",
+            background=TITLEBAR_BG,
+            foreground=TITLE_TEXT,
+            font=ui(9),
+        )
+        title.grid(row=0, column=1)
+        title.bind("<Double-Button-1>", lambda _e: self.toggle_rollup())
+
+        right = tk.Frame(content, background=TITLEBAR_BG)
+        right.grid(row=0, column=2, sticky="e", padx=(0, 4))
+        self.min_button = PrismButton(
+            right,
+            "_",
+            self.toggle_rollup,
+            kind="win",
+            width=26,
+            height=24,
+            padding=0,
+            font=ui(9),
+        )
+        self.min_button.pack(side=tk.LEFT, padx=(0, 2), pady=2)
+        self.close_button = PrismButton(
+            right,
+            "X",
+            self.close_window,
+            kind="win",
+            width=26,
+            height=24,
+            padding=0,
+            font=ui(9),
+        )
+        self.close_button.pack(side=tk.LEFT, pady=2)
+
+        for widget in (content, left, self.title_status, title, right):
+            self._bind_drag(widget)
+
+    def build_tabbar(self, parent: tk.Misc) -> None:
+        wrap = tk.Frame(parent, background=TABBAR_BG)
+        wrap.grid(row=1, column=0, sticky="ew")
+        self.tabbar = tk.Frame(wrap, background=TABBAR_BG, height=28)
+        self.tabbar.pack(fill=tk.X)
+        self.tabbar.pack_propagate(False)
+        tk.Frame(wrap, background=TAB_BORDER, height=1).pack(fill=tk.X)
+
+    def build_main(self, parent: tk.Misc) -> None:
+        main = tk.Frame(parent, background=EDITOR_BG)
+        main.grid(row=2, column=0, sticky="nsew")
+        main.grid_rowconfigure(0, weight=1)
+        main.grid_columnconfigure(0, weight=1)
+
+        left = tk.Frame(main, background=EDITOR_BG)
+        left.grid(row=0, column=0, sticky="nsew")
+        left.grid_rowconfigure(0, weight=1)
+        left.grid_columnconfigure(0, weight=1)
+        self.left_panel = left
+
+        self.editor_stack = tk.Frame(left, background=EDITOR_BG)
+        self.editor_stack.grid(row=0, column=0, sticky="nsew")
+        self.editor_stack.grid_rowconfigure(0, weight=1)
+        self.editor_stack.grid_columnconfigure(0, weight=1)
+
+        self.build_console(left)
+
+        divider = tk.Frame(main, background=SIDEBAR_BORDER, width=1)
+        divider.grid(row=0, column=1, sticky="ns")
+        self.build_sidebar(main)
+
+    def build_sidebar(self, parent: tk.Misc) -> None:
+        sidebar = tk.Frame(parent, background=SIDEBAR_BG, width=220)
+        sidebar.grid(row=0, column=2, sticky="ns")
+        sidebar.grid_propagate(False)
+        sidebar.grid_rowconfigure(2, weight=1)
+        sidebar.grid_columnconfigure(0, weight=1)
+        self.sidebar = sidebar
+
+        header = tk.Frame(sidebar, background=SIDEBAR_HEADER, height=27)
+        header.grid(row=0, column=0, sticky="ew")
+        header.grid_propagate(False)
+        header.grid_columnconfigure(0, weight=1)
+        header.grid_columnconfigure(1, weight=0)
+        folder_label = tk.Label(
+            header,
+            textvariable=self.scripts_label,
+            background=SIDEBAR_HEADER,
+            foreground=SIDEBAR_PLACEHOLDER,
+            font=ui(8),
+            anchor="w",
+        )
+        folder_label.grid(row=0, column=0, sticky="w", padx=(8, 0))
+        self.scripts_refresh = PrismButton(
+            header,
+            "↻",
+            self.refresh_scripts,
+            kind="win",
+            width=24,
+            height=22,
+            padding=0,
+            font=ui(9),
+        )
+        self.scripts_refresh.grid(row=0, column=1, sticky="e", padx=(0, 4), pady=2)
+
+        tk.Frame(sidebar, background=SIDEBAR_BORDER, height=1).grid(
+            row=1, column=0, sticky="ew"
+        )
+
+        list_container = tk.Frame(sidebar, background=SIDEBAR_BG)
+        list_container.grid(row=2, column=0, sticky="nsew")
+        list_container.grid_rowconfigure(0, weight=1)
+        list_container.grid_columnconfigure(0, weight=1)
+
+        self.script_canvas = tk.Canvas(
+            list_container,
+            background=SIDEBAR_BG,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self.script_canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            list_container,
+            orient=tk.VERTICAL,
+            command=self.script_canvas.yview,
+            style="Prism.Vertical.TScrollbar",
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.script_canvas.configure(yscrollcommand=scrollbar.set)
+
+        self.script_inner = tk.Frame(self.script_canvas, background=SIDEBAR_BG)
+        self.script_window = self.script_canvas.create_window(
+            (0, 0), window=self.script_inner, anchor="nw"
+        )
+        self.script_inner.bind(
+            "<Configure>",
+            lambda _e: self.script_canvas.configure(
+                scrollregion=self.script_canvas.bbox("all")
+            ),
+        )
+        self.script_canvas.bind(
+            "<Configure>",
+            lambda event: self.script_canvas.itemconfigure(
+                self.script_window, width=event.width
+            ),
+        )
+        self.script_canvas.bind("<Button-4>", self._on_sidebar_wheel)
+        self.script_canvas.bind("<Button-5>", self._on_sidebar_wheel)
+        self.script_canvas.bind("<MouseWheel>", self._on_sidebar_wheel)
+
+    def build_console(self, left_panel: tk.Frame) -> None:
+        frame = tk.Frame(left_panel, background=CONSOLE_BG)
+        frame.grid(row=1, column=0, sticky="ew")
+        frame.grid_columnconfigure(0, weight=1)
+        tk.Frame(frame, background=GUTTER_BORDER, height=1).grid(
+            row=0, column=0, columnspan=2, sticky="ew"
+        )
+        header = tk.Frame(frame, background=CONSOLE_HEADER, height=22)
+        header.grid(row=1, column=0, columnspan=2, sticky="ew")
+        header.grid_propagate(False)
+        header.grid_columnconfigure(0, weight=1)
+        tk.Label(
+            header,
+            text="Output",
+            background=CONSOLE_HEADER,
+            foreground=MUTED,
+            font=ui(8),
+        ).grid(row=0, column=0, sticky="w", padx=(8, 0))
+        clear_btn = PrismButton(
+            header,
+            "Clear",
+            self.clear_output,
+            kind="win",
+            width=44,
+            height=20,
+            padding=0,
+            font=ui(8),
+        )
+        clear_btn.grid(row=0, column=1, sticky="e", padx=(0, 2), pady=1)
+        close_btn = PrismButton(
+            header,
+            "×",
+            lambda: self.show_console(False),
+            kind="tabclose",
+            width=18,
+            height=18,
+            padding=0,
+            font=ui(8),
+        )
+        close_btn.grid(row=0, column=2, sticky="e", padx=(0, 3), pady=2)
+
+        body = tk.Frame(frame, background=CONSOLE_BG)
+        body.grid(row=2, column=0, columnspan=2, sticky="ew")
+        body.grid_columnconfigure(0, weight=1)
+        self.output = tk.Text(
+            body,
+            width=1,
+            height=6,
+            wrap=tk.WORD,
+            state=tk.DISABLED,
+            font=mono(9),
+            background=CONSOLE_BG,
+            foreground=EDITOR_FG,
+            insertbackground="#ffffff",
+            selectbackground=SELECTION,
+            selectforeground="#ffffff",
+            relief=tk.FLAT,
+            borderwidth=0,
+            highlightthickness=0,
+            padx=8,
+            pady=6,
+        )
+        self.output.grid(row=0, column=0, sticky="ew")
+        output_y = ttk.Scrollbar(
+            body,
+            orient=tk.VERTICAL,
+            command=self.output.yview,
+            style="Prism.Vertical.TScrollbar",
+        )
+        output_y.grid(row=0, column=1, sticky="ns")
+        self.output.configure(yscrollcommand=output_y.set)
+        self.output.tag_configure("error", foreground="#f48771")
+        self.output.tag_configure("ok", foreground=ONLINE)
+        self.output.tag_configure("info", foreground="#9cdcfe")
+        self.output.tag_configure("muted", foreground="#888888")
+        self.console_frame = frame
+        self.console_frame.grid_remove()
+
+    def build_bottom_bar(self, parent: tk.Misc) -> None:
+        wrap = tk.Frame(parent, background=BOTTOM_BG)
+        wrap.grid(row=3, column=0, sticky="ew")
+        tk.Frame(wrap, background=BOTTOM_BORDER, height=1).pack(fill=tk.X)
+        bar = tk.Frame(wrap, background=BOTTOM_BG)
+        bar.pack(fill=tk.X, padx=8, pady=6)
+
+        left = tk.Frame(bar, background=BOTTOM_BG)
+        left.pack(side=tk.LEFT)
+        right = tk.Frame(bar, background=BOTTOM_BG)
+        right.pack(side=tk.RIGHT, padx=(0, 10))
+
+        def action(parent_widget: tk.Misc, text: str, command) -> PrismButton:
+            return PrismButton(
+                parent_widget,
+                text,
+                command,
+                kind="action",
+                height=30,
+                padding=14,
+                font=ui(9),
+            )
+
+        self.execute_button = action(left, "Execute", self.run_code)
+        self.execute_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.clear_button = action(left, "Clear", self.clear_editor)
+        self.clear_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.open_button = action(left, "Open File", self.open_file)
+        self.open_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.save_button = action(left, "Save File", self.save_file)
+        self.save_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.output_button = action(left, "Output", self.toggle_console)
+        self.output_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.options_button = action(left, "Options", self.show_options)
+        self.options_button.pack(side=tk.LEFT)
+
+        self.stop_button = action(right, "Stop", self.stop_client)
+        self.stop_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.launch_button = action(right, "Launch", self.launch_client)
+        self.launch_button.pack(side=tk.LEFT)
+
+    def build_resize_grip(self, parent: tk.Misc) -> None:
+        grip = tk.Canvas(
+            parent,
+            width=12,
+            height=12,
+            background=BOTTOM_BG,
+            highlightthickness=0,
+            borderwidth=0,
+            cursor="bottom_right_corner",
+        )
+        for offset in (3, 6, 9):
+            grip.create_line(12 - offset, 12, 12, 12 - offset, fill="#555555")
+        grip.place(relx=1.0, rely=1.0, anchor="se")
+        grip.bind("<ButtonPress-1>", self._start_resize)
+        grip.bind("<B1-Motion>", self._on_resize)
+
+    # -- tabs and editor --
+
+    def active_tab(self) -> ScriptTab | None:
+        if 0 <= self.active_idx < len(self.tabs):
+            return self.tabs[self.active_idx]
+        return None
+
+    def _make_editor(self, content: str) -> CodeEditor:
+        editor = CodeEditor(self.editor_stack, MONO_FONT)
+        editor.set_text(content)
+        editor.bind_shortcut("<Control-Return>", self.on_ctrl_enter)
+        editor.bind_shortcut("<Control-KP_Enter>", self.on_ctrl_enter)
+        editor.bind_shortcut("<F5>", self.on_ctrl_enter)
+        editor.bind_shortcut("<Control-s>", self.on_ctrl_s)
+        editor.bind_shortcut("<Control-o>", self.on_ctrl_o)
+        return editor
+
+    def new_tab_action(self) -> None:
+        self.new_tab()
+
+    def new_tab(self, title: str | None = None, content: str = "",
+                 path: Path | None = None) -> None:
+        if title is None:
+            if not self.tabs:
+                title = "Script"
+            else:
+                title = f"Script {self.next_script_num}"
+                self.next_script_num += 1
+        editor = self._make_editor(content)
+        self.tabs.append(ScriptTab(title=title, editor=editor, path=path))
+        self.switch_tab(len(self.tabs) - 1)
+
+    def switch_tab(self, index: int) -> None:
+        if not (0 <= index < len(self.tabs)):
+            return
+        if self._active_editor is not None:
+            self._active_editor.pack_forget()
+        self.active_idx = index
+        tab = self.tabs[index]
+        tab.editor.pack(fill=tk.BOTH, expand=True)
+        self._active_editor = tab.editor
+        self.rebuild_tabbar()
+        tab.editor.focus()
+
+    def close_tab(self, index: int) -> None:
+        if not (0 <= index < len(self.tabs)):
+            return
+        if len(self.tabs) == 1:
+            only = self.tabs[0]
+            only.editor.clear()
+            only.title = "Script"
+            only.path = None
+            self.rebuild_tabbar()
+            only.editor.focus()
+            return
+        tab = self.tabs.pop(index)
+        if tab.editor is self._active_editor:
+            tab.editor.pack_forget()
+            self._active_editor = None
+            self.active_idx = -1
+        tab.editor.destroy()
+        if self.active_idx > index:
+            self.active_idx -= 1
+        elif self.active_idx == -1 or self.active_idx >= len(self.tabs):
+            self.active_idx = min(index, len(self.tabs) - 1)
+        if self._active_editor is not None:
+            self._active_editor.pack_forget()
+            self._active_editor = None
+        self.switch_tab(self.active_idx)
+
+    def rebuild_tabbar(self) -> None:
+        for child in self.tabbar.winfo_children():
+            child.destroy()
+        for index, tab in enumerate(self.tabs):
+            active = index == self.active_idx
+            bg = TAB_ACTIVE if active else TAB_BG
+            tab_frame = tk.Frame(self.tabbar, background=bg, cursor="hand2")
+            tab_frame.pack(side=tk.LEFT, fill=tk.Y)
+            top_line = tk.Frame(tab_frame, background=ORANGE if active else bg, height=2)
+            top_line.pack(side=tk.TOP, fill=tk.X)
+            content = tk.Frame(tab_frame, background=bg)
+            content.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+            label = tk.Label(
+                content,
+                text=shorten(tab.title, 18),
+                background=bg,
+                foreground=ACTIVE_TEXT if active else TAB_TEXT,
+                font=ui(9, "bold") if active else ui(9),
+                cursor="hand2",
+            )
+            label.pack(side=tk.LEFT, padx=(10, 6), pady=3)
+            close_btn = PrismButton(
+                content,
+                "×",
+                command=lambda idx=index: self.close_tab(idx),
+                kind="tabclose",
+                width=18,
+                height=18,
+                padding=0,
+                font=ui(8),
+            )
+            close_btn.pack(side=tk.LEFT, padx=(0, 6), pady=4)
+
+            for widget in (tab_frame, top_line, content, label):
+                widget.bind("<Button-1>", lambda _e, idx=index: self.switch_tab(idx))
+            tk.Frame(self.tabbar, background=TAB_BORDER, width=1).pack(
+                side=tk.LEFT, fill=tk.Y
+            )
+
+        add_btn = PrismButton(
+            self.tabbar,
+            "+",
+            self.new_tab_action,
+            kind="addtab",
+            width=30,
+            height=28,
+            padding=0,
+            font=ui(11, "bold"),
+        )
+        add_btn.pack(side=tk.LEFT, padx=(2, 0))
+
+    def clear_editor(self) -> None:
+        tab = self.active_tab()
+        if tab is not None:
+            tab.editor.clear()
+
+    # -- sidebar scripts --
+
+    def scripts_dir(self) -> Path:
+        for key in ("PRISM_SCRIPTS_DIR", "PRISM_WORKSPACE"):
+            value = os.environ.get(key)
+            if value and value.strip():
+                return Path(value).expanduser()
+        app_id = (
+            "io.github.CoderDayton.nightcap"
+            if self.backend.get() == "nightcap"
+            else "org.vinegarhq.Sober"
+        )
+        return Path.home() / ".var" / "app" / app_id / "data" / "prism" / "workspace" / "autoexec"
+
+    def list_scripts(self) -> tuple[Path, list[tuple[str, Path]]]:
+        root = self.scripts_dir()
+        results: list[tuple[str, Path]] = []
+
+        def collect(directory: Path, depth: int) -> None:
+            if depth > 4 or len(results) >= 200:
+                return
+            try:
+                entries = sorted(directory.iterdir(), key=lambda path: path.name.lower())
+            except OSError:
+                return
+            for path in entries:
+                if path.is_dir():
+                    collect(path, depth + 1)
+                elif path.suffix.lower() in (".lua", ".luau"):
+                    try:
+                        display = path.relative_to(root).as_posix()
+                    except ValueError:
+                        display = path.as_posix()
+                    results.append((display, path))
+
+        collect(root, 0)
+        results.sort(key=lambda item: item[0].lower())
+        return root, results
+
+    def refresh_scripts(self) -> None:
+        if not hasattr(self, "script_inner"):
+            return
+        root, files = self.list_scripts()
+        label = f"Scripts: {root}"
+        self.scripts_label.set(shorten(label, 31))
+        for child in self.script_inner.winfo_children():
+            child.destroy()
+        if not files:
+            placeholder = tk.Label(
+                self.script_inner,
+                text="No scripts found",
+                background=SIDEBAR_BG,
+                foreground=SIDEBAR_PLACEHOLDER,
+                font=ui(8),
+                anchor="w",
+                padx=8,
+                pady=6,
+            )
+            placeholder.pack(fill=tk.X)
+            placeholder.bind("<Button-4>", self._on_sidebar_wheel)
+            placeholder.bind("<Button-5>", self._on_sidebar_wheel)
+            placeholder.bind("<MouseWheel>", self._on_sidebar_wheel)
+            self.script_canvas.configure(scrollregion=(0, 0, 0, 0))
+            return
+        for display, path in files:
+            row = tk.Frame(self.script_inner, background=SIDEBAR_BG, cursor="hand2")
+            row.pack(fill=tk.X)
+            label = tk.Label(
+                row,
+                text=display,
+                background=SIDEBAR_BG,
+                foreground=SIDEBAR_TEXT,
+                font=ui(9),
+                anchor="w",
+                padx=8,
+                pady=4,
+                cursor="hand2",
+            )
+            label.pack(fill=tk.X)
+
+            def enter(_e, r=row, l=label) -> None:
+                r.configure(background=SIDEBAR_HOVER)
+                l.configure(background=SIDEBAR_HOVER)
+
+            def leave(_e, r=row, l=label) -> None:
+                r.configure(background=SIDEBAR_BG)
+                l.configure(background=SIDEBAR_BG)
+
+            def click(_e, p=path) -> None:
+                self.open_script_path(p)
+
+            for widget in (row, label):
+                widget.bind("<Enter>", enter)
+                widget.bind("<Leave>", leave)
+                widget.bind("<Button-1>", click)
+                widget.bind("<Button-4>", self._on_sidebar_wheel)
+                widget.bind("<Button-5>", self._on_sidebar_wheel)
+                widget.bind("<MouseWheel>", self._on_sidebar_wheel)
+        self.script_canvas.update_idletasks()
+        self.script_canvas.configure(scrollregion=self.script_canvas.bbox("all"))
+
+    def _on_sidebar_wheel(self, event: tk.Event) -> str:
+        if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0:
+            self.script_canvas.yview_scroll(-2, "units")
+        elif getattr(event, "num", None) == 5 or getattr(event, "delta", 0) < 0:
+            self.script_canvas.yview_scroll(2, "units")
+        return "break"
+
+    def open_script_path(self, path: Path) -> None:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            self.append_output(f"Could not read {path}: {exc}", "error", reveal=True)
+            return
+        resolved = path.resolve()
+        for index, tab in enumerate(self.tabs):
+            if tab.path is not None and tab.path.resolve() == resolved:
+                self.switch_tab(index)
+                return
+        self.new_tab(title=path.name, content=text, path=path)
+
+    # -- output drawer --
+
+    def show_console(self, visible: bool) -> None:
+        if visible == self.console_visible:
+            return
+        self.console_visible = visible
+        if visible:
+            self.console_frame.grid(row=1, column=0, sticky="ew")
+        else:
+            self.console_frame.grid_remove()
+
+    def toggle_console(self) -> None:
+        self.show_console(not self.console_visible)
+
+    def append_output(self, text: str, tag: str = "", reveal: bool = False) -> None:
+        self.output.configure(state=tk.NORMAL)
+        if self._has_output:
+            self.output.insert(tk.END, "\n")
+        self.output.insert(tk.END, text.rstrip() + "\n", tag)
+        self._has_output = True
+        self.output.see("end-1c")
+        self.output.configure(state=tk.DISABLED)
+        if reveal:
+            self.show_console(True)
+
+    def clear_output(self) -> None:
+        self.output.configure(state=tk.NORMAL)
+        self.output.delete("1.0", tk.END)
+        self.output.configure(state=tk.DISABLED)
+        self._has_output = False
+
+    # -- status, mode, backend, busy --
+
+    def set_status(self, text: str, tone: str = "idle", short: str | None = None) -> None:
+        self.status.set(text)
+        self._tone = tone if tone in TONE_COLORS else "idle"
+        if short is None:
+            if self._tone == "ok":
+                short = "Attached" if self.running else "Ready"
+            else:
+                short = TONE_SHORT.get(self._tone, "Offline")
+        self.status_short.set(short)
+        if hasattr(self, "title_status"):
+            self.title_status.configure(foreground=TONE_COLORS[self._tone])
+
+    def select_backend(self, backend: str) -> None:
+        if self.busy or backend not in ("nightcap", "sober"):
+            return
+        self.backend.set(backend)
+
+    def select_mode(self, mode: str) -> None:
+        if self.busy or mode not in ("external", "internal"):
+            return
+        self.mode.set(mode)
+
+    def backend_changed(self) -> None:
+        self._sync_option_buttons()
+        if hasattr(self, "script_inner"):
+            self.refresh_scripts()
+
+    def mode_changed(self) -> None:
+        if self.mode.get() == "internal":
+            self.mode_info.set(
+                "Internal: full script support. Preloaded at launch with two hooks. "
+                "Scheduler, autoexec, and file APIs work. No sudo needed. Default mode."
+            )
+        else:
+            self.mode_info.set(
+                "External: limited direct-only support. Starts Roblox clean, then injects "
+                "from outside with ptrace. No scheduler, autoexec, or file APIs. "
+                "Uses sudo or pkexec only if access is denied."
+            )
+        self._sync_option_buttons()
+        if self.running:
+            self.set_status("Mode changed · click Launch to restart", "warn")
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        for button in (
+            self.execute_button,
+            self.clear_button,
+            self.open_button,
+            self.save_button,
+            self.options_button,
+            self.stop_button,
+            self.launch_button,
+        ):
+            button.set_disabled(busy)
+        self._sync_options_enabled()
+
+    def _sync_option_buttons(self) -> None:
+        if not self.opt_backend_buttons and not self.opt_mode_buttons:
+            return
+        for name, button in self.opt_backend_buttons.items():
+            if button.winfo_exists():
+                button.set_kind("selected" if name == self.backend.get() else "action")
+        for name, button in self.opt_mode_buttons.items():
+            if button.winfo_exists():
+                button.set_kind("selected" if name == self.mode.get() else "action")
+
+    def _sync_options_enabled(self) -> None:
+        if self.options_window is None or not self.options_window.winfo_exists():
+            return
+        buttons: list[PrismButton] = []
+        buttons.extend(self.opt_backend_buttons.values())
+        buttons.extend(self.opt_mode_buttons.values())
+        if self.opt_refresh_button is not None:
+            buttons.append(self.opt_refresh_button)
+        if self.opt_stop_button is not None:
+            buttons.append(self.opt_stop_button)
+        for button in buttons:
+            if button.winfo_exists():
+                button.set_disabled(self.busy)
+
+    # -- dialogs --
+
+    def _dark_dialog(self, title: str, width: int, height: int,
+                     on_close) -> tuple[tk.Toplevel, tk.Frame]:
+        self.root.update_idletasks()
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.title(title)
+        win.configure(background=WINDOW_BORDER)
+        win.resizable(False, False)
+        rx, ry = self.root.winfo_x(), self.root.winfo_y()
+        rw, rh = max(self.root.winfo_width(), width), max(self.root.winfo_height(), height)
+        x = max(0, rx + (rw - width) // 2)
+        y = max(0, ry + (rh - height) // 2)
+        win.geometry(f"{width}x{height}+{x}+{y}")
+
+        shell = tk.Frame(win, background=WINDOW_BG)
+        shell.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+        bar = tk.Frame(shell, background=TITLEBAR_BG, height=28)
+        bar.pack(fill=tk.X)
+        bar.pack_propagate(False)
+        bar.grid_columnconfigure(0, weight=1)
+        bar.grid_columnconfigure(1, weight=0)
+        title_label = tk.Label(
+            bar,
+            text=title,
+            background=TITLEBAR_BG,
+            foreground=TITLE_TEXT,
+            font=ui(9),
+            anchor="w",
+        )
+        title_label.grid(row=0, column=0, sticky="w", padx=(10, 0))
+        close_btn = PrismButton(
+            bar,
+            "X",
+            on_close,
+            kind="win",
+            width=24,
+            height=22,
+            padding=0,
+            font=ui(9),
+        )
+        close_btn.grid(row=0, column=1, sticky="e", padx=(0, 3), pady=3)
+        tk.Frame(shell, background=TITLEBAR_BORDER, height=1).pack(fill=tk.X)
+        body = tk.Frame(shell, background=WINDOW_BG, padx=16, pady=14)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        def start_drag(event: tk.Event) -> None:
+            win._drag_offset = (  # type: ignore[attr-defined]
+                event.x_root - win.winfo_x(),
+                event.y_root - win.winfo_y(),
+            )
+
+        def move_drag(event: tk.Event) -> None:
+            offset = getattr(win, "_drag_offset", None)
+            if offset is None:
+                return
+            win.geometry(f"+{max(0, event.x_root - offset[0])}+{max(0, event.y_root - offset[1])}")
+
+        def end_drag(_event: tk.Event) -> None:
+            win._drag_offset = None  # type: ignore[attr-defined]
+
+        for widget in (bar, title_label):
+            widget.bind("<ButtonPress-1>", start_drag)
+            widget.bind("<B1-Motion>", move_drag)
+            widget.bind("<ButtonRelease-1>", end_drag)
+        win.bind("<Escape>", lambda _e: on_close())
+        win.protocol("WM_DELETE_WINDOW", on_close)
+        win.lift()
+        win.after(20, win.focus_force)
+        return win, body
+
+    def show_options(self) -> None:
+        if self.options_window is not None and self.options_window.winfo_exists():
+            self.options_window.lift()
+            self.options_window.focus_force()
+            return
+        win, body = self._dark_dialog("Prism Options", 460, 470, self._close_options)
+        self.options_window = win
+        self.opt_backend_buttons = {}
+        self.opt_mode_buttons = {}
+        self.opt_refresh_button = None
+        self.opt_stop_button = None
+        tk.Label(
+            body,
+            text="Options",
+            background=WINDOW_BG,
+            foreground="#f0f0f0",
+            font=ui(11, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X)
+        tk.Label(
+            body,
+            text="Prism runtime settings",
+            background=WINDOW_BG,
+            foreground=MUTED,
+            font=ui(8),
+            anchor="w",
+        ).pack(fill=tk.X, pady=(0, 8))
+
+        def section(text: str) -> None:
+            tk.Label(
+                body,
+                text=text,
+                background=WINDOW_BG,
+                foreground=TAB_TEXT,
+                font=ui(8, "bold"),
+                anchor="w",
+            ).pack(fill=tk.X, pady=(8, 4))
+
+        def option_row(options: tuple[tuple[str, str], ...], target: str) -> dict[str, PrismButton]:
+            row = tk.Frame(body, background=WINDOW_BG)
+            row.pack(fill=tk.X)
+            result: dict[str, PrismButton] = {}
+            for value, label in options:
+                if target == "backend":
+                    command = lambda v=value: self.select_backend(v)
+                else:
+                    command = lambda v=value: self.select_mode(v)
+                button = PrismButton(
+                    row,
+                    label,
+                    command,
+                    kind="action",
+                    height=30,
+                    padding=14,
+                    font=ui(9),
+                )
+                button.pack(side=tk.LEFT, padx=(0, 6))
+                result[value] = button
+            return result
+
+        section("Backend")
+        self.opt_backend_buttons = option_row(
+            (("nightcap", "Nightcap"), ("sober", "Sober")), "backend"
+        )
+        section("Mode")
+        self.opt_mode_buttons = option_row(
+            (("internal", "Internal"), ("external", "External")), "mode"
+        )
+        tk.Label(
+            body,
+            textvariable=self.mode_info,
+            background=WINDOW_BG,
+            foreground=MUTED,
+            font=ui(8),
+            justify=tk.LEFT,
+            anchor="w",
+            wraplength=424,
+        ).pack(fill=tk.X, pady=(8, 0))
+        section("Status")
+        tk.Label(
+            body,
+            textvariable=self.status,
+            background=WINDOW_BG,
+            foreground="#cfcfcf",
+            font=ui(8),
+            justify=tk.LEFT,
+            anchor="w",
+            wraplength=424,
+        ).pack(fill=tk.X)
+
+        actions = tk.Frame(body, background=WINDOW_BG)
+        actions.pack(fill=tk.X, pady=(18, 0))
+        self.opt_refresh_button = PrismButton(
+            actions, "Refresh Status", self.refresh_status,
+            kind="action", height=30, padding=14, font=ui(9),
+        )
+        self.opt_refresh_button.pack(side=tk.LEFT, padx=(0, 4))
+        self.opt_stop_button = PrismButton(
+            actions, "Stop Client", self.stop_client,
+            kind="action", height=30, padding=14, font=ui(9),
+        )
+        self.opt_stop_button.pack(side=tk.LEFT)
+        close = PrismButton(
+            actions, "Close", self._close_options,
+            kind="action", height=30, padding=14, font=ui(9),
+        )
+        close.pack(side=tk.RIGHT)
+
+        self._sync_option_buttons()
+        self._sync_options_enabled()
+        win.focus_force()
+
+    def _close_options(self) -> None:
+        if self.options_window is not None and self.options_window.winfo_exists():
+            self.options_window.destroy()
+        self.options_window = None
+        self.opt_backend_buttons = {}
+        self.opt_mode_buttons = {}
+        self.opt_refresh_button = None
+        self.opt_stop_button = None
+        if self.root.winfo_exists() and not self._rolled:
+            self.root.focus_force()
+            if self._active_editor is not None:
+                self._active_editor.focus()
+
+    def show_about(self) -> None:
+        if self.about_window is not None and self.about_window.winfo_exists():
+            self.about_window.lift()
+            self.about_window.focus_force()
+            return
+        win, body = self._dark_dialog("About Prism", 380, 260, self._close_about)
+        self.about_window = win
+        tk.Label(
+            body,
+            text="Prism",
+            background=WINDOW_BG,
+            foreground="#f0f0f0",
+            font=ui(16, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X)
+        tk.Label(
+            body,
+            text="Linux desktop frontend for Prism",
+            background=WINDOW_BG,
+            foreground=ORANGE_BRIGHT,
+            font=ui(9),
+            anchor="w",
+        ).pack(fill=tk.X, pady=(2, 8))
+        tk.Label(
+            body,
+            text="Layout follows the Synapse X-style Relapse interface.",
+            background=WINDOW_BG,
+            foreground=MUTED,
+            font=ui(8),
+            justify=tk.LEFT,
+            anchor="w",
+            wraplength=344,
+        ).pack(fill=tk.X)
+        tk.Label(
+            body,
+            text="Target: Nightcap / Sober  ·  Roblox 2.750.2046 x86_64",
+            background=WINDOW_BG,
+            foreground=MUTED,
+            font=ui(8),
+            justify=tk.LEFT,
+            anchor="w",
+            wraplength=344,
+        ).pack(fill=tk.X, pady=(4, 0))
+        PrismButton(
+            body,
+            "Close",
+            self._close_about,
+            kind="action",
+            height=30,
+            padding=14,
+            font=ui(9),
+        ).pack(side=tk.RIGHT, pady=(12, 0))
+
+    def _close_about(self) -> None:
+        if self.about_window is not None and self.about_window.winfo_exists():
+            self.about_window.destroy()
+        self.about_window = None
+        if self.root.winfo_exists() and not self._rolled:
+            self.root.focus_force()
+            if self._active_editor is not None:
+                self._active_editor.focus()
+
+    # -- CLI bridge --
+
+    def call_cli(self, args: list[str], source: str | None = None) -> tuple[int, str]:
+        command = [sys.executable, str(CLI), *args]
+        try:
+            result = subprocess.run(
+                command,
+                input=source,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            return 1, "Timed out."
+        except OSError as exc:
+            return 1, str(exc)
+        output = (result.stdout or "") + (result.stderr or "")
+        return result.returncode, output.strip()
+
+    def start_task(self, description: str, worker, done) -> None:
+        if self.busy:
+            return
+        self._task_description = description
+        self.set_busy(True)
+        self.append_output(f"$ {description}", "info")
+
+        def run() -> None:
+            try:
+                code, output = worker()
+            except Exception as exc:  # pragma: no cover - defensive GUI boundary
+                code, output = 1, str(exc)
+            self.root.after(0, lambda: self.finish_task(code, output, done))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def finish_task(self, code: int, output: str, done) -> None:
+        self.set_busy(False)
+        reveal = code != 0 or self._task_description == "prism exec"
+        if output:
+            self.append_output(output, "ok" if code == 0 else "error", reveal=reveal)
+        done(code, output)
+
+    # -- actions --
+
+    def launch_client(self) -> None:
+        if self.busy:
+            return
+        backend = self.backend.get()
+        mode = self.mode.get()
+        self.set_status(f"Launching {backend} ({mode})...", "busy", "Waiting")
+
+        def worker() -> tuple[int, str]:
+            return self.call_cli(["launch", "--backend", backend, "--mode", mode, "--wait", "30"])
+
+        def done(code: int, _output: str) -> None:
+            self.running = code == 0
+            if code == 0:
+                self.set_status(f"Attached · {backend} / {mode}", "ok", "Attached")
+            else:
+                self.set_status("Launch failed", "error", "Error")
+
+        self.start_task("prism launch", worker, done)
+
+    def stop_client(self) -> None:
+        if self.busy:
+            return
+        backend = self.backend.get()
+        self.set_status(f"Stopping {backend}...", "busy", "Waiting")
+
+        def worker() -> tuple[int, str]:
+            return self.call_cli(["stop", "--backend", backend])
+
+        def done(code: int, _output: str) -> None:
+            self.running = False
+            if code == 0:
+                self.set_status("Offline · client stopped", "idle", "Offline")
+            else:
+                self.set_status("Stop failed", "error", "Error")
+
+        self.start_task(f"prism stop --backend {backend}", worker, done)
+
+    def refresh_status(self) -> None:
+        if self.busy:
+            return
+        backend = self.backend.get()
+
+        def worker() -> tuple[int, str]:
+            return self.call_cli(["status", "--backend", backend])
+
+        def done(code: int, output: str) -> None:
+            if code != 0:
+                self.set_status("Status check failed", "error", "Error")
+                return
+            engine = "Engine process: yes" in output
+            ready = "Script environment: ready" in output
+            mode = self.mode.get()
+            for line in output.splitlines():
+                if line.strip().startswith("Mode:"):
+                    mode = line.split(":", 1)[1].strip()
+            self.running = engine
+            if engine and ready:
+                self.set_status(f"Attached · {backend} / {mode} / ready", "ok", "Attached")
+            elif engine:
+                self.set_status(f"Engine up · {backend} / {mode} / starting", "busy", "Ready")
+            else:
+                self.set_status(f"Offline · {backend} / {mode}", "idle", "Offline")
+
+        self.start_task(f"prism status --backend {backend}", worker, done)
+
+    def run_code(self) -> None:
+        if self.busy:
+            return
+        tab = self.active_tab()
+        if tab is None:
+            return
+        source = tab.editor.get()
+        if not source.strip():
+            self.append_output("// Editor is empty.", "muted", reveal=True)
+            return
+        backend = self.backend.get()
+        mode = self.mode.get()
+        self.set_status("Executing script...", "busy", "Waiting")
+
+        def worker() -> tuple[int, str]:
+            return self.call_cli(
+                ["exec", "--backend", backend, "--mode", mode, "--timeout", "60"],
+                source=source,
+            )
+
+        def done(code: int, _output: str) -> None:
+            if code == 0:
+                if self.running:
+                    self.set_status(f"Attached · {backend} / {mode}", "ok", "Attached")
+                else:
+                    self.set_status(f"Ready · {backend} / {mode}", "ok", "Ready")
+            else:
+                self.set_status("Script failed", "error", "Error")
+
+        self.start_task("prism exec", worker, done)
+
+    # -- file actions and shortcuts --
+
+    def on_ctrl_enter(self, _event: object) -> str:
+        self.run_code()
+        return "break"
+
+    def on_ctrl_s(self, _event: object) -> str:
+        self.save_file()
+        return "break"
+
+    def on_ctrl_o(self, _event: object) -> str:
+        self.open_file()
+        return "break"
+
+    def open_file(self) -> None:
+        self.show_file_dialog("open")
+
+    def save_file(self) -> None:
+        self.show_file_dialog("save")
+
+    def _close_file_dialog(self) -> None:
+        if self.file_dialog is not None and self.file_dialog.winfo_exists():
+            try:
+                self.file_dialog.grab_release()
+            except tk.TclError:
+                pass
+            self.file_dialog.destroy()
+        self.file_dialog = None
+        if self.root.winfo_exists() and not self._rolled:
+            self.root.focus_force()
+            if self._active_editor is not None:
+                self._active_editor.focus()
+
+    def show_file_dialog(self, mode: str) -> None:
+        if self.busy:
+            return
+        if self.file_dialog is not None and self.file_dialog.winfo_exists():
+            self.file_dialog.lift()
+            self.file_dialog.focus_force()
+            return
+        tab = self.active_tab()
+        if mode == "save" and tab is None:
+            return
+        start = self.scripts_dir()
+        if not start.exists():
+            start = Path.home()
+        current_dir = start.resolve()
+        title = "Open script" if mode == "open" else "Save script"
+        win, body = self._dark_dialog(title, 520, 430, self._close_file_dialog)
+        self.file_dialog = win
+        win.grab_set()
+
+        path_var = tk.StringVar()
+        name_var = tk.StringVar(
+            value=tab.title if mode == "save" and tab.title.lower().endswith((".lua", ".luau"))
+            else "script.luau"
+        )
+        error_var = tk.StringVar()
+        entries: list[tuple[str, Path, bool]] = []
+
+        nav = tk.Frame(body, background=WINDOW_BG)
+        nav.pack(fill=tk.X)
+        up_btn = PrismButton(
+            nav, "↑", lambda: navigate(current_dir.parent), kind="win",
+            width=26, height=24, padding=0, font=ui(9),
+        )
+        up_btn.pack(side=tk.LEFT, padx=(0, 4))
+        tk.Label(
+            nav,
+            textvariable=path_var,
+            background=WINDOW_BG,
+            foreground=SIDEBAR_TEXT,
+            font=ui(8),
+            anchor="w",
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        list_frame = tk.Frame(
+            body, background=EDITOR_BG, highlightthickness=1,
+            highlightbackground=GUTTER_BORDER, highlightcolor=GUTTER_BORDER,
+        )
+        list_frame.pack(fill=tk.BOTH, expand=True, pady=(8, 8))
+        list_frame.grid_rowconfigure(0, weight=1)
+        list_frame.grid_columnconfigure(0, weight=1)
+        listbox = tk.Listbox(
+            list_frame,
+            background=EDITOR_BG,
+            foreground=EDITOR_FG,
+            selectbackground="#3d4c5e",
+            selectforeground="#ffffff",
+            activestyle="none",
+            relief=tk.FLAT,
+            borderwidth=0,
+            highlightthickness=0,
+            exportselection=False,
+            font=ui(9),
+        )
+        listbox.grid(row=0, column=0, sticky="nsew")
+        list_scroll = ttk.Scrollbar(
+            list_frame, orient=tk.VERTICAL, command=listbox.yview,
+            style="Prism.Vertical.TScrollbar",
+        )
+        list_scroll.grid(row=0, column=1, sticky="ns")
+        listbox.configure(yscrollcommand=list_scroll.set)
+
+        if mode == "save":
+            name_row = tk.Frame(body, background=WINDOW_BG)
+            name_row.pack(fill=tk.X, pady=(0, 4))
+            tk.Label(
+                name_row, text="File name:", background=WINDOW_BG,
+                foreground=MUTED, font=ui(8),
+            ).pack(side=tk.LEFT)
+            name_entry = tk.Entry(
+                name_row,
+                textvariable=name_var,
+                background=EDITOR_BG,
+                foreground=EDITOR_FG,
+                insertbackground="#ffffff",
+                selectbackground=SELECTION,
+                selectforeground="#ffffff",
+                relief=tk.FLAT,
+                highlightthickness=1,
+                highlightbackground=GUTTER_BORDER,
+                highlightcolor=ORANGE,
+                font=ui(9),
+            )
+            name_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0))
+        else:
+            name_entry = None
+
+        tk.Label(
+            body,
+            textvariable=error_var,
+            background=WINDOW_BG,
+            foreground=OFFLINE,
+            font=ui(8),
+            anchor="w",
+        ).pack(fill=tk.X)
+
+        buttons = tk.Frame(body, background=WINDOW_BG)
+        buttons.pack(fill=tk.X, pady=(6, 0))
+
+        def refresh() -> None:
+            nonlocal entries
+            path_var.set(shorten(str(current_dir), 62))
+            listbox.delete(0, tk.END)
+            entries = []
+            try:
+                children = sorted(current_dir.iterdir(), key=lambda path: (not path.is_dir(), path.name.lower()))
+            except OSError as exc:
+                error_var.set(str(exc))
+                return
+            for child in children:
+                if child.is_dir():
+                    entries.append((child.name + "/", child, True))
+                    listbox.insert(tk.END, child.name + "/")
+                elif child.suffix.lower() in (".lua", ".luau"):
+                    entries.append((child.name, child, False))
+                    listbox.insert(tk.END, child.name)
+            if not entries:
+                error_var.set("No .lua or .luau files in this folder.")
+
+        def navigate(directory: Path) -> None:
+            nonlocal current_dir
+            try:
+                current_dir = directory.resolve()
+            except OSError:
+                return
+            error_var.set("")
+            refresh()
+            if current_dir != current_dir.parent:
+                up_btn.set_disabled(False)
+            else:
+                up_btn.set_disabled(True)
+
+        def selected_entry() -> tuple[str, Path, bool] | None:
+            selection = listbox.curselection()
+            if not selection:
+                return None
+            index = int(selection[0])
+            if 0 <= index < len(entries):
+                return entries[index]
+            return None
+
+        def activate(_event=None) -> None:
+            entry = selected_entry()
+            if entry is not None:
+                _, selected_path, is_dir = entry
+                if is_dir:
+                    navigate(selected_path)
+                    return
+                if mode == "save":
+                    name_var.set(selected_path.name)
+            accept()
+
+        def accept() -> None:
+            nonlocal current_dir
+            if mode == "open":
+                entry = selected_entry()
+                if entry is None:
+                    error_var.set("Select a file first.")
+                    return
+                _, selected_path, is_dir = entry
+                if is_dir:
+                    navigate(selected_path)
+                    return
+                self._close_file_dialog()
+                self.open_script_path(selected_path)
+                return
+            raw_name = name_var.get().strip()
+            if not raw_name:
+                error_var.set("Enter a file name.")
+                return
+            target = Path(raw_name).expanduser()
+            if not target.is_absolute():
+                target = current_dir / target
+            if target.suffix.lower() not in (".lua", ".luau"):
+                target = target.with_suffix(".luau")
+            active = self.active_tab()
+            if active is None:
+                return
+            try:
+                target.write_text(active.editor.get(), encoding="utf-8")
+            except OSError as exc:
+                error_var.set(f"Could not save: {exc}")
+                return
+            active.path = target
+            active.title = target.name
+            self.rebuild_tabbar()
+            self.refresh_scripts()
+            self._close_file_dialog()
+
+        def on_select(_event=None) -> None:
+            if mode == "save":
+                entry = selected_entry()
+                if entry is not None and not entry[2]:
+                    name_var.set(entry[1].name)
+
+        accept_btn = PrismButton(
+            buttons, "Open" if mode == "open" else "Save", accept, kind="action",
+            height=30, padding=14, font=ui(9),
+        )
+        accept_btn.pack(side=tk.RIGHT)
+        cancel_btn = PrismButton(
+            buttons, "Cancel", self._close_file_dialog, kind="action",
+            height=30, padding=14, font=ui(9),
+        )
+        cancel_btn.pack(side=tk.RIGHT, padx=(0, 4))
+
+        listbox.bind("<Double-Button-1>", activate)
+        listbox.bind("<Return>", activate)
+        listbox.bind("<<ListboxSelect>>", on_select)
+        if name_entry is not None:
+            name_entry.bind("<Return>", lambda _e: accept())
+        navigate(current_dir)
+        listbox.focus_set()
+
+
+def main() -> int:
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        print(f"Could not open a window: {exc}", file=sys.stderr)
+        return 1
+    init_fonts(root)
+    init_styles(root)
+    PrismWindow(root)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,7 +2,7 @@
 
 /* Verified in the ARM64 2.744.1081 lua_resume, luau_load, luaD_pcall,
  * lua_gettop and lua_newthread code. Other VM structures still need review. */
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
 #define VM_L_BASE 0x58
 #define VM_L_TOP 0x70
 #define VM_L_GLOBAL 0x78

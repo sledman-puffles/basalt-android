@@ -108,7 +108,7 @@ class BytecodeCompatibilityTests(unittest.TestCase):
             if configured and Path(configured[1]).is_file(): cmake = configured[1]
         if not cmake:
             raise unittest.SkipTest("CMake is required for VM equivalence tests")
-        cls.temporary = tempfile.TemporaryDirectory(prefix="basalt-bytecode-compat-")
+        cls.temporary = tempfile.TemporaryDirectory(prefix="prism-bytecode-compat-")
         tmp = Path(cls.temporary.name)
         cls.library = tmp / "compat.so"
         subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-shared", "-fPIC", "-Inative",

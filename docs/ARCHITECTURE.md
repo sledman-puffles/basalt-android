@@ -1,6 +1,6 @@
 # How the source fits together
 
-The Android client loads Basalt's native library. `native/engine.c` pins VM
+The Android client loads Prism's native library. `native/engine.c` pins VM
 entry points to a particular client build; `native/executor.c` creates the
 execution environment, runs the scheduler, and starts the editor. The editor
 itself lives in `scripts/editor.luau` and its modules; `native/bundle_editor.py`

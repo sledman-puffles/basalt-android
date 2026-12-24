@@ -123,7 +123,7 @@ static int contains(const struct module* m, uintptr_t address, size_t size, unsi
 
 static int pinned_build(const struct module* m)
 {
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
     static const unsigned char build_id[] = {
         0xcd,0x14,0x33,0x7f,0xf9,0x5a,0x49,0x77,0x63,0xbf,
         0x0f,0x2b,0x08,0xd2,0x35,0x93,0x14,0xbc,0x66,0x3b,
@@ -212,7 +212,7 @@ static struct {
     uintptr_t* slot;
     uintptr_t original;
 } imports[] = {
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
     {0x06c0dd90,"__open_2",(uintptr_t)filtered_open,NULL,0},
     {0x06c0df68,"__system_property_get",(uintptr_t)filtered_property,NULL,0},
     {0x06c0dc48,"getenv",(uintptr_t)filtered_getenv,NULL,0},
@@ -255,7 +255,7 @@ static int write_imports(const struct module* m, int restore)
 uint32_t runtime_protection_state(void)
 { return atomic_load_explicit(&installed,memory_order_acquire); }
 
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 int runtime_protection_probe(void)
 {
     if (runtime_protection_state() != 0x1ffu) return 0;
@@ -291,7 +291,7 @@ int runtime_protection_init(void)
         LOGE("runtime protection: unsupported engine build"); return -1;
     }
     static const struct { uintptr_t rva; uint32_t code[4]; void* replacement; } targets[] = {
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
         {0x05eed8e0,{0xD10143FF,0xA9017BFD,0xA9025FF8,0xA90357F6},status_message},
         {0x05dc3b34,{0xD10183FF,0xA9027BFD,0xF9001BF7,0xA90457F6},character_message},
         {0x05e7dbc8,{0xD10203FF,0xA9027BFD,0xF9001BFB,0xA90467FA},ping_message},

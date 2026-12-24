@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Basalt Linux client for Nightcap (Mocktail) and Sober.
+"""Prism Linux client for Nightcap (Mocktail) and Sober.
 
 Runs the executor inside the Flatpak sandbox and talks to it through the
-shared channel directory. External mode injects the library from outside with ptrace (sudo/pkexec
-only when permission is denied). Internal mode uses the sandbox preload path.
+shared channel directory. Internal mode (full, default) uses the sandbox
+preload path. External mode (limited, direct-only) injects the library from
+outside with ptrace (sudo/pkexec only when permission is denied).
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "native"
 DEFAULT_PLACE_URI = "roblox://experiences/start?placeId=4483381587"
-MODES = ("external", "internal")
+MODES = ("internal", "external")
 
 BACKENDS = {
     "nightcap": {
@@ -47,7 +48,7 @@ SCRIPT_COMPLETE = re.compile(r"^script completed status=(\d+)$", re.MULTILINE)
 
 def data_dir(backend: str) -> Path:
     app = BACKENDS[backend]["app"]
-    return Path.home() / ".var" / "app" / app / "data" / "basalt"
+    return Path.home() / ".var" / "app" / app / "data" / "prism"
 
 
 def channel_dirs(backend: str) -> tuple[Path, Path, Path]:
@@ -60,8 +61,8 @@ def stored_mode(backend: str) -> str:
     try:
         value = path.read_text(encoding="utf-8").strip().lower()
     except OSError:
-        return "external"
-    return value if value in MODES else "external"
+        return "internal"
+    return value if value in MODES else "internal"
 
 
 def session_mode(backend: str) -> str:
@@ -73,20 +74,20 @@ def resolve_mode(backend: str, requested: str | None) -> str:
     if requested and requested != active:
         raise RuntimeError(
             f"The client is running in {active} mode. "
-            f"Relaunch with: basalt launch --backend {backend} --mode {requested}"
+            f"Relaunch with: prism launch --backend {backend} --mode {requested}"
         )
     return active
 
 
 def backend_library() -> Path:
-    override = os.environ.get("BASALT_LINUX_LIB")
+    override = os.environ.get("PRISM_LINUX_LIB")
     if override:
         path = Path(override).expanduser()
         if not path.is_file():
-            raise RuntimeError(f"BASALT_LINUX_LIB does not exist: {path}")
+            raise RuntimeError(f"PRISM_LINUX_LIB does not exist: {path}")
         return path
-    release = NATIVE / "libbasalt-linux-x86_64.so"
-    development = NATIVE / "libbasalt-linux-x86_64-dev.so"
+    release = NATIVE / "libprism-linux-x86_64.so"
+    development = NATIVE / "libprism-linux-x86_64-dev.so"
     if release.is_file():
         return release
     if development.is_file():
@@ -135,7 +136,7 @@ def engine_pids() -> list[int]:
             maps = (entry / "maps").read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if "libbasalt" in maps and "libbasalt-linux" in maps:
+        if "libprism" in maps and "libprism-linux" in maps:
             pids.append(pid)
     return pids
 
@@ -562,8 +563,8 @@ def _inject_ptrace(pid: int, library: str) -> None:
     except OSError:
         maps = ""
     if lib_name not in maps:
-        raise RuntimeError("dlopen returned but the Basalt library is not mapped")
-    print(f"Injected Basalt into PID {pid}.")
+        raise RuntimeError("dlopen returned but the Prism library is not mapped")
+    print(f"Injected Prism into PID {pid}.")
 
 
 def inject_main(pid: int, library: str) -> int:
@@ -696,16 +697,16 @@ def launch(backend: str, uri: str, wait: float, mode: str) -> int:
             pass
 
     source = backend_library()
-    sandbox_lib = root / "libbasalt-linux-x86_64.so"
+    sandbox_lib = root / "libprism-linux-x86_64.so"
     shutil.copy2(source, sandbox_lib)
     sandbox_data = str(root.resolve())
     sandbox_log = str((root / "log.txt").resolve())
 
     inner = (
         "rm -f /etc/ld.so.preload; "
-        f"export BASALT_MODE={shlex.quote(mode)}; "
-        f"export BASALT_DATA_DIR={shlex.quote(sandbox_data)}; "
-        f"export BASALT_LOG_FILE={shlex.quote(sandbox_log)}; "
+        f"export PRISM_MODE={shlex.quote(mode)}; "
+        f"export PRISM_DATA_DIR={shlex.quote(sandbox_data)}; "
+        f"export PRISM_LOG_FILE={shlex.quote(sandbox_log)}; "
     )
     if mode == "internal":
         inner += f"printf '%s\\n' {shlex.quote(str(sandbox_lib))} > /etc/ld.so.preload; "
@@ -788,16 +789,16 @@ def wait_until_ready(backend: str, timeout: float) -> None:
 
 def send_command(backend: str, source: str, direct: bool, timeout: float, verbose: bool, mode: str | None = None) -> int:
     mode = mode or session_mode(backend)
-    if mode == "internal":
+    if mode == "external":
         direct = True
     deadline = time.monotonic() + timeout
     in_dir, out_dir, _ = channel_dirs(backend)
     if not (out_dir / "session.txt").is_file() and not engine_pids():
-        raise RuntimeError("No Basalt session found. Start the client with: basalt launch")
+        raise RuntimeError("No Prism session found. Start the client with: prism launch")
     if not (in_dir.is_dir() and out_dir.is_dir()):
-        raise RuntimeError("No Basalt channel directory. Start the client with: basalt launch")
+        raise RuntimeError("No Prism channel directory. Start the client with: prism launch")
     if not engine_pids():
-        raise RuntimeError("No running Basalt client process was found. Run: basalt launch")
+        raise RuntimeError("No running Prism client process was found. Run: prism launch")
     wait_until_ready(backend, timeout)
 
     token = uuid.uuid4().hex
@@ -868,10 +869,10 @@ def read_source(args: argparse.Namespace) -> str:
 
 def repl(backend: str, timeout: float, verbose: bool, mode: str | None = None) -> int:
     mode = resolve_mode(backend, mode)
-    print(f"Basalt Lua REPL ({mode} mode). Type .help for commands.")
+    print(f"Prism Lua REPL ({mode} mode). Type .help for commands.")
     while True:
         try:
-            line = input(f"basalt[{mode}]> ")
+            line = input(f"prism[{mode}]> ")
         except EOFError:
             print()
             return 0
@@ -966,7 +967,7 @@ def stop(backend: str | None) -> int:
     targets.extend(engine_pids())
     targets = sorted(set(targets))
     if not targets:
-        print("No Basalt client processes are running.")
+        print("No Prism client processes are running.")
         return 0
     for pid in targets:
         try:
@@ -1019,8 +1020,8 @@ def workspace_command(backend: str, files: list[str]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        prog="basalt",
-        description="Basalt Linux client for Nightcap (Mocktail) and Sober.",
+        prog="prism",
+        description="Prism Linux client for Nightcap (Mocktail) and Sober.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -1038,8 +1039,8 @@ def main() -> int:
     launch_parser.add_argument(
         "--mode",
         choices=MODES,
-        default="external",
-        help="external: full support; internal: limited support with a smaller footprint (default: external)",
+        default="internal",
+        help="internal: full support (default); external: limited direct-only mode",
     )
 
     exec_parser = subparsers.add_parser("exec", help="run a Luau script")
@@ -1101,7 +1102,7 @@ def main() -> int:
     if args.command == "repl":
         return repl(args.backend, args.timeout, args.verbose, args.mode)
     if args.command == "gui":
-        gui = Path(__file__).with_name("basalt-gui")
+        gui = Path(__file__).with_name("prism-gui")
         os.execv(sys.executable, [sys.executable, str(gui)])
     if args.command == "status":
         return status(args.backend)
@@ -1118,5 +1119,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-        print(f"basalt: {exc}", file=sys.stderr)
+        print(f"prism: {exc}", file=sys.stderr)
         sys.exit(1)

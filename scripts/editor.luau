@@ -1,7 +1,7 @@
 -- Pixel-aligned editor: native input and rendered code share one coordinate space.
-local VERSION = "basalt-android-core-1"
+local VERSION = "prism-android-core-1"
 local MAX_SCRIPT_BYTES = 8 * 1024 * 1024
-local DEFAULT_SCRIPT = '-- Write your Luau script here\nprint("Hello from Basalt")'
+local DEFAULT_SCRIPT = '-- Write your Luau script here\nprint("Hello from Prism")'
 local Players = cloneref(game:GetService("Players"))
 local GuiService = cloneref(game:GetService("GuiService"))
 local UserInputService = cloneref(game:GetService("UserInputService"))
@@ -9,7 +9,7 @@ local TweenService = cloneref(game:GetService("TweenService"))
 local RunService = cloneref(game:GetService("RunService"))
 local HttpService = cloneref(game:GetService("HttpService"))
 local TextService = cloneref(game:GetService("TextService"))
-local diagnostics = _basaltEditorDiagnostics == true
+local diagnostics = _prismEditorDiagnostics == true
 -- Different game VM globals may schedule an editor on the same DataModel.
 -- Keep the existing visible interface instead of creating another overlay.
 local coreGui = game:GetService("CoreGui")
@@ -36,11 +36,11 @@ while not player do
     player = Players.LocalPlayer
 end
 local shared = getgenv()
-local previous = diagnostics and shared.basaltEditor
+local previous = diagnostics and shared.prismEditor
 local uiHost = existingHost
 if not uiHost then
     uiHost = Instance.new("Folder")
-    uiHost.Name = diagnostics and "Basalt_Internal" or HttpService:GenerateGUID(false)
+    uiHost.Name = diagnostics and "Prism_Internal" or HttpService:GenerateGUID(false)
     uiHost:SetAttribute("_b_ui",true)
     uiHost.Parent = coreGui
 end
@@ -138,8 +138,8 @@ local function surface(item, radius)
     return item
 end
 
-local atlas = "rbxasset://textures/basalt/glass-icons.png"
-local brandAsset = "rbxasset://textures/basalt/basalt-logo.png"
+local atlas = "rbxasset://textures/prism/glass-icons.png"
+local brandAsset = "rbxasset://textures/prism/prism-logo.png"
 local iconIds = {home=0, terminal=1, gamepad=2, cloud=3, settings=4, folder=5, document=6,
     close=7, play=8, eraser=9, paste=10, copy=11, bolt=13, clock=14,
     hourglass=15, chevron=16, add=17, check=18, trash=19, discord=20,
@@ -333,14 +333,14 @@ do
 end
 local createdTabs = 1
 pcall(function()
-    local encoded = readfile(".basalt/tabs.json")
+    local encoded = readfile(".prism/tabs.json")
     if #encoded > 65536 then return end -- room for 24 tab metadata entries
     local session = HttpService:JSONDecode(encoded)
     if type(session.tabs) ~= "table" or #session.tabs < 1 or #session.tabs > 24 then return end
     local restored = {}
     for _, tab in session.tabs do
         if type(tab.name) ~= "string" or #tab.name > 160 or type(tab.path) ~= "string" or
-            not (tab.path == "draft.luau" or tab.path:match("^%.basalt/tab%-%d+%.luau$")) then return end
+            not (tab.path == "draft.luau" or tab.path:match("^%.prism/tab%-%d+%.luau$")) then return end
         local ok, contents = pcall(readfile, tab.path)
         restored[#restored + 1] = {name=tab.name, path=tab.path,
             savedId=type(tab.savedId)=="string" and #tab.savedId<=48 and tab.savedId:match("^[%w%-]+$") and tab.savedId or nil,
@@ -623,7 +623,7 @@ local function persist()
         pcall(function()
             local metadata = {}
             for _, tab in tabs do metadata[#metadata + 1] = {name=tab.name, path=tab.path, savedId=tab.savedId} end
-            writefile(".basalt/tabs.json", HttpService:JSONEncode({version=2, tabs=metadata, active=activeScript, created=createdTabs}))
+            writefile(".prism/tabs.json", HttpService:JSONEncode({version=2, tabs=metadata, active=activeScript, created=createdTabs}))
         end)
     end
 end
@@ -1023,7 +1023,7 @@ local function addScript(text, name, savedId)
     persist()
     createdTabs += 1
     tabs[#tabs + 1] = {name = name or tabEditing.defaultName(), savedId=savedId,
-        text = text or "", path = ".basalt/tab-" .. createdTabs .. ".luau"}
+        text = text or "", path = ".prism/tab-" .. createdTabs .. ".luau"}
     selectScript(#tabs)
     return true
 end
@@ -1034,7 +1034,7 @@ local function closeScript(index)
     table.remove(tabs, index)
     if #tabs == 0 then
         createdTabs += 1
-        tabs[1] = {name="New Script", text="", path=".basalt/tab-" .. createdTabs .. ".luau"}
+        tabs[1] = {name="New Script", text="", path=".prism/tab-" .. createdTabs .. ".luau"}
     end
     if index < activeScript then activeScript -= 1 end
     activeScript = math.clamp(activeScript, 1, #tabs)
@@ -1305,7 +1305,7 @@ local function receiveLog(message, messageType)
         messageType == Enum.MessageType.MessageWarning and "[warn] " or ""
     append(prefix .. message)
 end
-local consoleBus = shared.__basaltConsole
+local consoleBus = shared.__prismConsole
 if consoleBus then
     for _, entry in consoleBus.history do receiveLog(entry.message, entry.messageType) end
     subscriptions[#subscriptions + 1] = consoleBus.subscribe(receiveLog)
@@ -1543,7 +1543,7 @@ observe(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
     if blurFade then blurFade:Cancel(); blurFade = nil end
     blur:Destroy()
     blur = new("BlurEffect", "BlurEffect", workspace.CurrentCamera, {Size=expanded and panel.Visible and blurStrength or 0, Enabled=true})
-    if diagnostics and shared.basaltEditor and shared.basaltEditor.gui == gui then shared.basaltEditor.blur = blur end
+    if diagnostics and shared.prismEditor and shared.prismEditor.gui == gui then shared.prismEditor.blur = blur end
 end)
 local opacity = new("NumberValue", "Opacity", panel, {Value = 0})
 local fadeEntries = {}
@@ -1803,10 +1803,10 @@ editorState = {
         blur:Destroy()
         gui:Destroy()
         dimGui:Destroy()
-        if diagnostics and shared.basaltEditor == editorState then shared.basaltEditor = nil end
+        if diagnostics and shared.prismEditor == editorState then shared.prismEditor = nil end
     end,
 }
-if diagnostics then shared.basaltEditor = editorState end
+if diagnostics then shared.prismEditor = editorState end
 selectTab("Code")
 expanded = false
 panel.Visible, backdrop.Visible, floating.Visible = false, false, true

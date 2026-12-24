@@ -7,7 +7,7 @@ for _, item in core:GetDescendants() do
         break
     end
 end
-assert(interface, "Basalt editor Interface is missing or disabled")
+assert(interface, "Prism editor Interface is missing or disabled")
 local backdrop = interface.Parent:FindFirstChild("Backdrop")
-assert(backdrop and backdrop:IsA("ScreenGui"), "Basalt editor backdrop is missing")
+assert(backdrop and backdrop:IsA("ScreenGui"), "Prism editor backdrop is missing")
 print("editor UI verified", interface:GetFullName(), #interface:GetDescendants())

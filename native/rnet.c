@@ -12,7 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#if defined(__aarch64__) && BASALT_ARM_744
+#if defined(__aarch64__) && PRISM_ARM_744
 #define QUEUE_LENGTH 32
 #define FILTER_MAX 64
 struct packet { size_t length; uint8_t bytes[RNET_PACKET_MAX]; };

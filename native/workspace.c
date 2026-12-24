@@ -33,7 +33,7 @@ static void push(void* L, TValue value)
 
 static int failure(void* L, const char* message)
 {
-#if defined(BASALT_X86_ENGINE)
+#if defined(PRISM_X86_ENGINE)
     push(L, (TValue){0});
     g_engine.lua_pushstring(L, message);
     return 2;
@@ -363,11 +363,11 @@ static int getcustomasset(void* L)
     if (!extension || strlen(extension) > 12 || strchr(extension, '/')) extension = ".bin";
     char filename[128], destination[4096], url[160];
     snprintf(filename, sizeof(filename), "%s%s", digest, extension);
-#if defined(BASALT_X86_ENGINE)
-    const char* directory = getenv("BASALT_X86_ASSET_DIR");
+#if defined(PRISM_X86_ENGINE)
+    const char* directory = getenv("PRISM_X86_ASSET_DIR");
     if (!directory || directory[0] != '/') return failure(L, "Linux asset directory is unavailable");
 #else
-    const char* directory = "/data/data/com.roblox.client/app_assets/content/basalt";
+    const char* directory = "/data/data/com.roblox.client/app_assets/content/prism";
 #endif
     if (mkdir(directory, 0700) && errno != EEXIST) return os_error(L);
     if (snprintf(destination, sizeof(destination), "%s/%s", directory, filename) >= (int)sizeof(destination))
@@ -388,7 +388,7 @@ static int getcustomasset(void* L)
     }
     if (close(fd) || rename(temporary, destination))
     { int code = errno; unlink(temporary); errno = code; return os_error(L); }
-    snprintf(url, sizeof(url), "rbxasset://basalt/%s", filename);
+    snprintf(url, sizeof(url), "rbxasset://prism/%s", filename);
     g_engine.lua_pushstring(L, url);
     return 1;
 }

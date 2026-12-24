@@ -60,7 +60,7 @@ static Value number(double value)
     memcpy(&result.value, &value, sizeof(value));
     return result;
 }
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
 static int runtime_protection_probe_api(void* L)
 {
     push(L, number(runtime_protection_state()));
@@ -93,7 +93,7 @@ static void named(void* L, void* table, const char* name, Value value)
 static void* registry_map(void* L, const char* name)
 {
     void* registry = NULL; /* 743 registry offset pending live hunt */
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
     g_engine.lua_pushvalue(L, -10000);
     Value slot = top(L)[-1];
     *(Value**)ptr(L, VM_L_TOP) = top(L) - 1;
@@ -144,7 +144,7 @@ static void* function_arg(void* L, int index, int allow_c)
     if (value.tag == 3)
     {
         void* ci = frame(L, integer(L, index, 0));
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         value = ((Value*)ref(ci, 0))[-1];
 #else
         value = *(Value*)ref(ci, 0x18);
@@ -154,7 +154,7 @@ static void* function_arg(void* L, int index, int allow_c)
     void* closure = (void*)value.value;
     if (*ptr(closure, 3) && ref(closure, VM_CCLOSURE_FUNCTION) == (void*)inactive_proto)
     {
-        void* proxies = registry_map(L, "__basalt_inactive_protos_v1");
+        void* proxies = registry_map(L, "__prism_inactive_protos_v1");
         Value proxy_key = object(closure, 8);
         const Value* underlying = g_engine.table_get(proxies, &proxy_key);
         if (underlying->tag == 8) return (void*)underlying->value;
@@ -171,7 +171,7 @@ static Value environment_function(void* L, int optional)
     else level = integer(L, 1, 0);
     void* ci = frame(L, level);
     value = *(Value*)ref(ci,
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         8
 #else
         0x18
@@ -254,8 +254,8 @@ static int isexecutorclosure(void* L)
 {
     Value value = arg(L, 1);
     if (value.tag != 8) return fail(L, "expected a function");
-    void* originals = registry_map(L, "__basalt_hook_originals_v1");
-    void* origins = registry_map(L, "__basalt_closure_origin_v1");
+    void* originals = registry_map(L, "__prism_hook_originals_v1");
+    void* origins = registry_map(L, "__prism_closure_origin_v1");
     for (unsigned depth = 0; depth < 32; ++depth)
     {
         Value original = *(Value*)g_engine.table_get(originals, &value);
@@ -278,7 +278,7 @@ static int checkcaller(void* L)
     for (ci -= 0x30; ci > first; ci -= 0x30)
     {
         Value value =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
             ((Value*)ref(ci, 0))[-1];
 #else
             *(Value*)ref(ci, 0x18);
@@ -325,7 +325,7 @@ static int service_protection(void* L)
 
 static int security_untrusted(void* L)
 {
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     static atomic_uint security_reports;
     unsigned report = atomic_fetch_add_explicit(&security_reports, 1, memory_order_relaxed);
 #endif
@@ -336,7 +336,7 @@ static int security_untrusted(void* L)
     for (uint8_t* ci = ref(L, VM_L_CI); ci > (uint8_t*)ref(L, VM_L_BASE_CI); ci -= 0x30)
     {
         Value* value =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
             ((Value*)ref(ci, 0)) - 1;
 #else
             ref(ci, 0x18);
@@ -344,7 +344,7 @@ static int security_untrusted(void* L)
         if (value && value->tag == 8 && !*ptr((void*)value->value, 3) && owned((void*)value->value)) {
             const uint64_t* caps = ref(ref((void*)value->value, 0x18), VM_PROTO_CAPABILITIES);
             int trusted = executor_trusted_capability_pointer(caps);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
             if (report < 12) LOGI("742 security frame: closure=%p caps=%p trusted=%d",
                                   (void*)value->value, (void*)caps, trusted);
 #endif
@@ -411,7 +411,7 @@ static int security_pre(void* L, void* unused)
     if (!atomic_load_explicit(&service_protection_enabled, memory_order_relaxed)) return 0;
     void* ci = ref(L, VM_L_CI);
     Value* slot = ci ?
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         ((Value*)ref(ci, 0)) - 1 : NULL;
 #else
         ref(ci, 0x18) : NULL;
@@ -452,9 +452,9 @@ static int security_deny(void* L)
 {
     const struct security_rule* denied = security_rejection;
     security_rejection = NULL;
-    if (!denied) return fail(L, "Basalt security: native method is blocked");
+    if (!denied) return fail(L, "Prism security: native method is blocked");
     char message[192];
-    snprintf(message, sizeof(message), "Basalt security: %s.%s is blocked for executor scripts", denied->service, denied->method);
+    snprintf(message, sizeof(message), "Prism security: %s.%s is blocked for executor scripts", denied->service, denied->method);
     return fail(L, message);
 }
 
@@ -464,7 +464,7 @@ static int security_hook(void* L, uintptr_t function)
         if (guarded_entries[i] == function) return 1;
     if (guarded_entry_count == sizeof(guarded_entries)/sizeof(guarded_entries[0]) ||
         function < g_engine.text_start || function >= g_engine.text_start + g_engine.text_size)
-        return fail(L, "Basalt security: invalid native dispatch entry");
+        return fail(L, "Prism security: invalid native dispatch entry");
     /*
      * Keep the native dispatch table for the Lua security layer, but do not
      * install the ARM64 trampoline here. On 2.744 the trampoline re-enters
@@ -485,23 +485,23 @@ static int security_ready(void* L)
 static int security_seal(void* L)
 {
     for (unsigned i = 0; i < ready_global_count; ++i) if (ready_globals[i] == ref(L, VM_L_GLOBAL)) return 0;
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     LOGI("744 security seal: guarded=%p count=%u global=%p", (void*)guarded_namecall,ready_global_count,ref(L,VM_L_GLOBAL));
 #endif
-    if (!guarded_namecall || ready_global_count == 64) return fail(L, "Basalt security initialization incomplete");
+    if (!guarded_namecall || ready_global_count == 64) return fail(L, "Prism security initialization incomplete");
     ready_globals[ready_global_count++] = ref(L, VM_L_GLOBAL);
     return 0;
 }
 static int security_namecall(void* L)
 {
     Value method = arg(L, 1);
-    if (method.tag != 8 || !*ptr((void*)method.value, 3)) return fail(L, "Basalt security requires native Instance dispatch");
+    if (method.tag != 8 || !*ptr((void*)method.value, 3)) return fail(L, "Prism security requires native Instance dispatch");
     uintptr_t function = (uintptr_t)ref((void*)method.value, VM_CCLOSURE_FUNCTION);
-    if (guarded_namecall && guarded_namecall != function) return fail(L, "Basalt security dispatch is immutable");
+    if (guarded_namecall && guarded_namecall != function) return fail(L, "Prism security dispatch is immutable");
     if (!security_hook(L, function)) return 0;
     guarded_namecall = function;
     for (unsigned i = 0; i < guarded_global_count; ++i) if (guarded_globals[i] == ref(L, VM_L_GLOBAL)) return 0;
-    if (guarded_global_count == 64) return fail(L, "Basalt security VM capacity reached");
+    if (guarded_global_count == 64) return fail(L, "Prism security VM capacity reached");
     guarded_globals[guarded_global_count++] = ref(L, VM_L_GLOBAL);
     return 0;
 }
@@ -544,7 +544,7 @@ static int security_rule_list(void* L)
 }
 static void* current_closure(void* L)
 {
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     return (void*)base(L)[-1].value;
 #else
     return (void*)((Value*)ref(ref(L, VM_L_CI), 0x18))->value;
@@ -579,7 +579,7 @@ static void wrapped_protected(void* L, void* context)
     // Native callers (for example table.foreach and error formatters) need a
     // synchronous result. Re-entry is only valid across yieldable VM frames.
     int yieldable =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         *(uint16_t*)ptr(L, 0x20) <= *(uint16_t*)ptr(L, 0x22);
 #else
         *(uint16_t*)ptr(L, 0x80) <= *(uint16_t*)ptr(L, 0x82);
@@ -588,10 +588,10 @@ static void wrapped_protected(void* L, void* context)
 }
 static int wrapped_invoke(void* L)
 {
-    void* map = registry_map(L, "__basalt_wrapped_v1");
+    void* map = registry_map(L, "__prism_wrapped_v1");
     Value key = object(current_closure(L), 8);
     Value target = *(Value*)g_engine.table_get(map, &key);
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     Value* ci_slot=ref(ref(L,VM_L_CI),0x18);
     Value* frame_base=base(L);
     LOGI("744 wrapped invoke L=%p ci=%p ci_slot=%p cl=%p cltag=%u prev=%p prevtag=%u map=%p target_tag=%u target=%p",
@@ -616,7 +616,7 @@ static int wrapped_invoke(void* L)
     if (!status && (state == 1 || state == 6 || state == 0x7f)) return -1;
     ci = ref(L, VM_L_CI);
     *(unsigned*)ptr(ci, 0x2c) &= ~2u;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     /* 2.744 CallInfo stores its frame limit at +0x18. +0 is the frame
        base; advancing it here corrupts the next interpreter return. */
     if ((uintptr_t)top(L) > (uintptr_t)ref(ci, 0x18)) *(void**)ptr(ci, 0x18) = top(L);
@@ -630,17 +630,17 @@ static int newcclosure(void* L)
     Value target = arg(L, 1);
     if (target.tag != 8) return fail(L, "expected a function");
     if (*ptr((void*)target.value, 3)) { push(L, target); return 1; }
-    void* map = registry_map(L, "__basalt_wrapped_v1");
+    void* map = registry_map(L, "__prism_wrapped_v1");
     g_engine.lua_pushcclosurek(L, wrapped_invoke, "newcclosure", 0, wrapped_continue);
     put(L, map, top(L)[-1], target);
-    put(L, registry_map(L, "__basalt_newcclosure_v1"), top(L)[-1], (Value){.tag=1, .value=1});
+    put(L, registry_map(L, "__prism_newcclosure_v1"), top(L)[-1], (Value){.tag=1, .value=1});
     return 1;
 }
 static int isnewcclosure(void* L)
 {
     Value value = arg(L, 1);
     if (value.tag != 8) return fail(L, "expected a function");
-    Value marker = *(Value*)g_engine.table_get(registry_map(L, "__basalt_newcclosure_v1"), &value);
+    Value marker = *(Value*)g_engine.table_get(registry_map(L, "__prism_newcclosure_v1"), &value);
     g_engine.lua_pushboolean(L, marker.tag == 1 && marker.value);
     return 1;
 }
@@ -650,7 +650,7 @@ static int unwrap_cclosure(void* L)
     if (value.tag != 8) return fail(L, "expected a function");
     if (*ptr((void*)value.value, 3) && ref((void*)value.value, VM_CCLOSURE_FUNCTION) == (void*)wrapped_invoke)
     {
-        void* map = registry_map(L, "__basalt_wrapped_v1");
+        void* map = registry_map(L, "__prism_wrapped_v1");
         Value target = *(Value*)g_engine.table_get(map, &value);
         if (target.tag == 8) { push(L, target); return 1; }
     }
@@ -659,20 +659,20 @@ static int unwrap_cclosure(void* L)
 }
 static void copy_closure_mapping(void* L, void* source, void* destination)
 {
-    void* markers = registry_map(L, "__basalt_newcclosure_v1");
+    void* markers = registry_map(L, "__prism_newcclosure_v1");
     Value source_key = object(source, 8);
     Value marker = *(Value*)g_engine.table_get(markers, &source_key);
     put(L, markers, object(destination, 8), marker);
     void* function = ref(source, VM_CCLOSURE_FUNCTION);
-    const char* name = function == (void*)wrapped_invoke ? "__basalt_wrapped_v1" :
-        (function == (void*)instance_http_index || function == (void*)instance_http_namecall) ? "__basalt_instance_http_v1" :
-        function == (void*)inactive_proto ? "__basalt_inactive_protos_v1" : NULL;
+    const char* name = function == (void*)wrapped_invoke ? "__prism_wrapped_v1" :
+        (function == (void*)instance_http_index || function == (void*)instance_http_namecall) ? "__prism_instance_http_v1" :
+        function == (void*)inactive_proto ? "__prism_inactive_protos_v1" : NULL;
     if (!name) return;
     void* map = registry_map(L, name);
     Value key = object(source, 8);
     Value target = *(Value*)g_engine.table_get(map, &key);
     if (target.tag != 8) {
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
         LOGI("744 closure mapping missing source=%p destination=%p fn=%p map=%s value_tag=%u global=%p",
              source, destination, function, name, target.tag, ref(L, VM_L_GLOBAL));
 #endif
@@ -684,7 +684,7 @@ static void copy_closure_mapping(void* L, void* source, void* destination)
 static void* clone(void* L, void* closure)
 {
     unsigned n = *ptr(closure,
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         *ptr(closure,3) ? VM_CCLOSURE_NUPS : VM_LCLOSURE_NUPS
 #else
         6
@@ -708,10 +708,10 @@ static void* clone(void* L, void* closure)
         memcpy(ptr(copy, 4), ptr(closure, 4), 4);
         push(L, object(copy, 8));
     }
-    void* originals = registry_map(L, "__basalt_hook_originals_v1");
+    void* originals = registry_map(L, "__prism_hook_originals_v1");
     Value source = object(closure, 8);
     Value original = *(Value*)g_engine.table_get(originals, &source);
-    void* origins = registry_map(L, "__basalt_closure_origin_v1");
+    void* origins = registry_map(L, "__prism_closure_origin_v1");
     if (original.tag != 8) original = *(Value*)g_engine.table_get(origins, &source);
     if (original.tag == 8) put(L, origins, object(copy, 8), original);
     return copy;
@@ -727,16 +727,16 @@ static int hookfunction(void* L)
     Value target = arg(L, 1), replacement = arg(L, 2);
     if (target.tag != 8 || replacement.tag != 8) return fail(L, "expected two functions");
     if (target.value == replacement.value) { clone(L, (void*)target.value); return 1; }
-    void* originals = registry_map(L, "__basalt_hook_originals_v1");
+    void* originals = registry_map(L, "__prism_hook_originals_v1");
     void* closure = (void*)target.value;
     void* original = clone(L, closure);
     if (!((Value*)g_engine.table_get(originals, &target))->tag)
         put(L, originals, target, object(original, 8));
     if (*ptr(closure, 3))
     {
-        void* wrapped = registry_map(L, "__basalt_wrapped_v1");
+        void* wrapped = registry_map(L, "__prism_wrapped_v1");
         put(L, wrapped, target, replacement);
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
         LOGI("744 hooked closure target=%p map=%p replacement=%p",closure,wrapped,(void*)replacement.value);
 #endif
         *(void**)ptr(closure, VM_CCLOSURE_FUNCTION) = wrapped_invoke;
@@ -764,12 +764,12 @@ static int hookfunction(void* L)
         push(L, object(mt, 7));
         named(L, mt, "__index", object(ref(closure, 0x10), 7));
         *(void**)ptr(env, VM_TABLE_METATABLE) = mt;
-        named(L, env, "__basalt_hook_dispatch", replacement);
+        named(L, env, "__prism_hook_dispatch", replacement);
         size_t size = 0;
-        const char source[] = "return __basalt_hook_dispatch(...)";
+        const char source[] = "return __prism_hook_dispatch(...)";
         char* bytes = compile_encoded(source, sizeof(source) - 1, &size);
         if (!bytes) return fail(L, "hook compiler allocation failed");
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         void* oldenv = ref(L, VM_L_ENV);
         *(void**)ptr(L, VM_L_ENV) = env;
 #else
@@ -778,7 +778,7 @@ static int hookfunction(void* L)
 #endif
         const uint64_t* caps = ref(ref(closure, 0x18), VM_PROTO_CAPABILITIES);
         int status = bytecode_load(L, "=hookfunction", (uint8_t*)bytes, size, caps);
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         *(void**)ptr(L, VM_L_ENV) = oldenv;
 #else
         *(void**)ptr(L, 0x68) = oldenv;
@@ -800,7 +800,7 @@ static int restorefunction(void* L)
 {
     Value target = arg(L, 1);
     if (target.tag != 8) return fail(L, "expected a function");
-    void* originals = registry_map(L, "__basalt_hook_originals_v1");
+    void* originals = registry_map(L, "__prism_hook_originals_v1");
     Value original = *(Value*)g_engine.table_get(originals, &target);
     if (original.tag != 8) return 0;
     void* closure = (void*)target.value;
@@ -820,7 +820,7 @@ static int isfunctionhooked(void* L)
 {
     Value target = arg(L, 1);
     if (target.tag != 8) return fail(L, "expected a function");
-    void* originals = registry_map(L, "__basalt_hook_originals_v1");
+    void* originals = registry_map(L, "__prism_hook_originals_v1");
     const Value* original = g_engine.table_get(originals, &target);
     g_engine.lua_pushboolean(L, original->tag == 8);
     return 1;
@@ -868,7 +868,7 @@ static int collect_gc_impl(void* L, int kind)
             } \
         } } while (0)
     for (unsigned root =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x318; root < 0x320
 #else
         0x60; root < 0x300
@@ -896,7 +896,7 @@ static int collect_gc_impl(void* L, int kind)
         // 2.744 newpage at 0x32e3aac links allgcopages at +0/+8;
         // allocation removes free-list pages through +0x10/+0x18.
         for (unsigned link = 0; link <
-#if BASALT_ARM_744
+#if PRISM_ARM_744
              2;
 #else
              4;
@@ -961,7 +961,7 @@ static void collect_gc_protected(void* L, void* kind)
 }
 static int collect_gc(void* L, int kind)
 {
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     // Result-table growth allocates VM storage. Suppress collection while
     // page snapshots contain raw object pointers, and restore the threshold
     // even when the VM raises an error during allocation or insertion.
@@ -984,7 +984,7 @@ static int get_userdata(void* L) { return collect_gc(L, GC_USERDATA); }
 static int inactive_proto(void* L) { return fail(L, "inactive prototypes cannot be called"); }
 static void push_proto(void* L, void* closure, void* proto)
 {
-    void* map = registry_map(L, "__basalt_inactive_protos_v1");
+    void* map = registry_map(L, "__prism_inactive_protos_v1");
     void* underlying = g_engine.new_lclosure(L, *ptr(proto, 3), ref(closure, 0x10), proto);
     push(L, object(underlying, 8));
     g_engine.lua_pushcclosurek(L, inactive_proto, "inactive-proto", 0, NULL);
@@ -1039,7 +1039,7 @@ static int getprotos(void* L)
 }
 static int getreg(void* L)
 {
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     g_engine.lua_pushvalue(L, -10000);
 #else
     push(L, *(Value*)ptr(ref(L, 0x50), 0x620));
@@ -1184,7 +1184,7 @@ static void* instance_arg(void* L, int index)
 {
     Value value = arg(L, index);
     uint8_t instance_tag =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x3b; /* Verified against live 2.744 Instance userdata; engine build-ID pinned. */
 #else
         *(uint32_t*)(g_engine.base + 0x06C32098);
@@ -1215,7 +1215,7 @@ static int disable_instance_direct_access(void* L)
     void* userdata = (void*)arg(L, 1).value;
     unsigned tag = *ptr(userdata, 3);
     void* global = ref(L, VM_L_GLOBAL);
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
     LOGI("744 direct registration: global=%p tag=%u userdata+8=%p slot=%p",global,tag,
         ref(userdata,8),ref(global,0x3db0+tag*sizeof(void*)));
 #endif
@@ -1225,7 +1225,7 @@ static int disable_instance_direct_access(void* L)
 
     // Existing GET/SET/NAMECALLUDATA instructions bypass the live metatable.
     // Null callbacks make the VM backpatch them to ordinary dispatch, including
-    // instructions compiled by game scripts before Basalt attached.
+    // instructions compiled by game scripts before Prism attached.
     if (!g_engine.register_userdata_direct(L, tag, NULL, NULL, NULL))
         return fail(L, "Instance direct-access registration unavailable");
     void* direct = ptr(global, 0x920 + tag * 0x48);
@@ -1249,7 +1249,7 @@ static int getscriptfromthread(void* L)
     Value value = arg(L, 1);
     if (value.tag != 10) return fail(L, "expected a thread");
     void* thread = (void*)value.value;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     // The engine's weak owner survives changes to the script global. Reading
     // the environment instead can return an unrelated Instance or miss a
     // live script whose code deliberately clears that global.
@@ -1329,7 +1329,7 @@ static int thread_environment(void* L)
 static void* instance_cache(void* L)
 {
     void* registry = NULL;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     g_engine.lua_pushvalue(L, -10000);
     Value slot = top(L)[-1];
     *(Value**)ptr(L, VM_L_API_TOP) = top(L) - 1;
@@ -1337,7 +1337,7 @@ static void* instance_cache(void* L)
 #endif
     if (!registry) { fail(L, "Instance cache registry unavailable"); return NULL; }
     Value key = {.value=g_engine.base +
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x025BC524,
 #else
         0x02586450,
@@ -1374,14 +1374,14 @@ static int script_data(void* L, char** output, size_t* length, int raw)
     const uint8_t* name = ref(descriptor, 8);
     size_t offset;
     if (name[0] == 24 && !memcmp(name + 1, "ModuleScript", 12)) offset =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x110;
 #else
         0x118;
 #endif
     else if ((name[0] == 22 && !memcmp(name + 1, "LocalScript", 11)) ||
              (name[0] == 12 && !memcmp(name + 1, "Script", 6))) offset =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x168;
 #else
         0x170;
@@ -1392,7 +1392,7 @@ static int script_data(void* L, char** output, size_t* length, int raw)
         return fail(L, "script bytecode storage is unreadable");
     if (!stored) return 0;
     uintptr_t text_address = (uintptr_t)stored +
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x10;
 #else
         0x18;
@@ -1549,7 +1549,7 @@ static int module_loaded(void* L)
 static int instance_http_dispatch(void* L, int namecall)
 {
     void* saved_namecall = ref(L, 0x60);
-    void* map = registry_map(L, "__basalt_instance_http_v1");
+    void* map = registry_map(L, "__prism_instance_http_v1");
     Value current = object(current_closure(L), 8);
     Value original = *(Value*)g_engine.table_get(map, &current);
     if (original.tag != 8) return fail(L, "missing original Instance dispatch");
@@ -1630,7 +1630,7 @@ static int install_instance_http(void* L)
     instance_arg(L, 1);
     if (callback.tag != 8) return fail(L, "expected an HTTP method callback");
     void* mt = ref((void*)data_model.value, 8);
-    void* map = registry_map(L, "__basalt_instance_http_v1");
+    void* map = registry_map(L, "__prism_instance_http_v1");
     Value config_key = object(g_engine.new_string(L, "config", 6), 6);
     Value installed = *(Value*)g_engine.table_get(map, &config_key);
     if (installed.tag == 7)
@@ -1680,7 +1680,7 @@ void vm_sync_thread_context(void* L)
 }
 int vm_copy_thread_capabilities(void* destination, void* source)
 {
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
     // This hook prepares a newly created executor root. Roblox's userthread
     // callback inherits the current donor's weak script owner even when the
     // root was allocated from the VM main thread. Executor coroutines must
@@ -1727,7 +1727,7 @@ static int setthreadidentity(void* L)
         return fail(L, "thread has no engine context");
     return 0;
 }
-#ifdef BASALT_ENABLE_SECURITY_PROBE
+#ifdef PRISM_ENABLE_SECURITY_PROBE
 static int inspect_instance_layout(void* L)
 {
     Value value = arg(L, 1);
@@ -2115,7 +2115,7 @@ static void click_protected(void* L, void* context)
 {
     (void)L;
     struct click_operation* op = context;
-#if !BASALT_ARM_744
+#if !PRISM_ARM_744
     if (op->event == 0) g_engine.click_detector(op->detector, op->distance, (void*)op->player[0]);
     else if (op->event == 3) g_engine.right_click_detector(op->detector, op->distance, (void*)op->player[0]);
     else
@@ -2126,7 +2126,7 @@ static void click_protected(void* L, void* context)
         // +0x6A25AC0 to the replication routine.
         uint64_t signal_offset = 0;
         uintptr_t offset_address, descriptor;
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         // Verified in the four branches at 0x51b1730..0x51b17f4.
         static const uintptr_t offsets[] = {0x06c51970, 0x06c519f8, 0x06c51a80, 0x06c51b08};
         offset_address = offsets[op->event];
@@ -2203,7 +2203,7 @@ static int fire_touch_interest(void* L)
     return 0;
 }
 struct variant_conversion { uint64_t* value; int index; };
-#if BASALT_ARM_744
+#if PRISM_ARM_744
 // Scalar Variant managers contain copy, move, and destroy callbacks. The
 // 2.744 double manager at 0x1fd4504 constructs this exact three-pointer ABI;
 // scalar storage is inline and requires no destructor work.
@@ -2281,7 +2281,7 @@ static int replicate_signal(void* L)
     // RBXScriptSignal owns a binding containing its EventDescriptor and a weak
     // Instance reference. Keep that Instance alive during native replication.
     if (signal.tag != 9 || *ptr((void*)signal.value, 3) !=
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x2f ||
 #else
         0x37 ||
@@ -2317,7 +2317,7 @@ static int replicate_signal(void* L)
             memcpy(&n, &value.value, 8);
             variants[i][0] = datatype;
             // Canonical scalar managers used by the pinned Variant constructors.
-#if BASALT_ARM_744
+#if PRISM_ARM_744
             variants[i][1] = (uintptr_t)&scalar_variant_managers[type == 2 || type == 4 ? 0 : 1];
 #else
             static const uintptr_t managers[] = {0x01E73E24, 0x02C12D2C, 0x0601E4AC, 0x01F35FF0};
@@ -2337,7 +2337,7 @@ static int replicate_signal(void* L)
             if (type == 6 && value.tag != 6) { error = "expected a string signal argument"; break; }
             if (type == 51) {
                 uint8_t tag =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
                     0x3b;
 #else
                     *(uint32_t*)(g_engine.base + 0x06C32098);
@@ -2444,7 +2444,7 @@ static int connection_lua_slot(int fd, uintptr_t node, uintptr_t* slot, uintptr_
 }
 static void push_connection_handle(void* L, uintptr_t node)
 {
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     uint64_t* handle = g_engine.new_userdata(L, 24, 8);
 #else
     void* (*new_userdata)(void*, const char*, int, int) = (void*)(g_engine.base + 0x025559B0);
@@ -2589,7 +2589,7 @@ static int set_connection_enabled(void* L)
     if (enabled.tag != 1) return fail(L, "expected a boolean");
     uintptr_t node = (uintptr_t)ref(handle, 0);
     if (!node) return 0;
-    void* map = registry_map(L, "__basalt_muted_connections_v1");
+    void* map = registry_map(L, "__prism_muted_connections_v1");
     Value key = number(node);
     uintptr_t* callback = (uintptr_t*)(node + 8);
     uintptr_t current = __atomic_load_n(callback, __ATOMIC_RELAXED);
@@ -2623,7 +2623,7 @@ static int connection_enabled(void* L)
 static void** metatable_slot(void* L, Value value)
 {
     if (value.tag == 7) return (void**)ptr((void*)value.value,
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         VM_TABLE_METATABLE
 #else
         0x20
@@ -2655,7 +2655,7 @@ static int isreadonly(void* L)
     Value value = arg(L, 1);
     if (value.tag != 7) return fail(L, "expected a table");
     g_engine.lua_pushboolean(L, *ptr((void*)value.value,
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         7
 #else
         4
@@ -2750,7 +2750,7 @@ static int getfunctionhash(void* L)
     uint8_t inverse[256] = {0};
     for (unsigned op = 0; op < LOP_NEWCLASSMEMBER; ++op)
         inverse[*(uint8_t*)(g_engine.base +
-#if defined(BASALT_ARM_744) && BASALT_ARM_744
+#if defined(PRISM_ARM_744) && PRISM_ARM_744
             0x0084F959
 #else
             0x0083FB29
@@ -2824,7 +2824,7 @@ static int stack_values(void* L, int write)
     void* ci = frame(L, level);
     if (!ci) return 0;
     Value function =
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         ((Value*)ref(ci, 0))[-1];
 #else
         *(Value*)ref(ci, 0x18);
@@ -2834,7 +2834,7 @@ static int stack_values(void* L, int write)
     // the active callee's function slot (one Value below its base) begins.
     Value* start = ref(ci, 0);
     Value* end = ref(ci,
-#if BASALT_ARM_744
+#if PRISM_ARM_744
         0x18
 #else
         8
@@ -2899,7 +2899,7 @@ static void register_one(void* L, void* env, const char* name, int (*function)(v
     named(L, env, name, top(L)[-1]);
     *(Value**)ptr(L, VM_L_API_TOP) = top(L) - 1;
 }
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744 && defined(__aarch64__)
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744 && defined(__aarch64__)
 static int rnet_start_api(void* L)
 {
     int generation = rnet_start();
@@ -2950,20 +2950,20 @@ void register_editor_ui_api(void* L, void* env)
 {
     register_one(L, env, "_openDiscordInvite", open_discord_invite);
     register_one(L, env, "_editorInput", editor_input);
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     register_one(L, env, "_serviceProtection", service_protection);
 #endif
 }
 void register_vm_api(void* L, void* env)
 {
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744 && defined(__aarch64__)
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744 && defined(__aarch64__)
     register_one(L, env, "_rnetStart", rnet_start_api);
     register_one(L, env, "_rnetStop", rnet_stop_api);
     register_one(L, env, "_rnetPoll", rnet_poll_api);
     register_one(L, env, "_rnetFilter", rnet_filter_api);
     register_one(L, env, "_rnetSend", rnet_send_api);
 #endif
-#if BASALT_DEV_BRIDGE
+#if PRISM_DEV_BRIDGE
     register_one(L, env, "_runtimeProtectionProbe", runtime_protection_probe_api);
 #endif
     if (!native_debug_info)
@@ -2971,13 +2971,13 @@ void register_vm_api(void* L, void* env)
         void* original = original_environment(L);
         Value debug_key = object(g_engine.new_string(L, "debug", 5), 6);
         Value debug_table = *(Value*)g_engine.table_get(original, &debug_key);
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
         LOGI("744 debug library: env=%p original=%p debug_tag=%u debug_ptr=%p",env,original,debug_table.tag,(void*)debug_table.value);
 #endif
         if (debug_table.tag != 7) { fail(L, "native debug library unavailable"); return; }
         Value info_key = object(g_engine.new_string(L, "info", 4), 6);
         Value info = *(Value*)g_engine.table_get((void*)debug_table.value, &info_key);
-#if BASALT_DEV_BRIDGE && BASALT_ARM_744
+#if PRISM_DEV_BRIDGE && PRISM_ARM_744
         if (info.tag==8 && info.value) {
             uint8_t* h=(uint8_t*)info.value;
             LOGI("744 debug.info: tag=%u header=%02x %02x %02x %02x %02x %02x %02x %02x fn=%p",
@@ -3007,7 +3007,7 @@ void register_vm_api(void* L, void* env)
     register_one(L, env, "_fireClickDetector", fire_click_detector);
     register_one(L, env, "firetouchinterest", fire_touch_interest);
     register_one(L, env, "replicatesignal", replicate_signal);
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     register_one(L, env, "getsignalargumentsinfo", signal_arguments_info);
 #endif
     register_one(L, env, "checkcaller", checkcaller);
@@ -3064,7 +3064,7 @@ void register_vm_api(void* L, void* env)
     register_one(L, env, "_disableInstanceDirectAccess", disable_instance_direct_access);
     register_one(L, env, "getthreadidentity", getthreadidentity);
     register_one(L, env, "setthreadidentity", setthreadidentity);
-#ifdef BASALT_ENABLE_SECURITY_PROBE
+#ifdef PRISM_ENABLE_SECURITY_PROBE
     register_one(L, env, "_inspectInstanceLayout", inspect_instance_layout);
     register_one(L, env, "_probeObjectLayout", probe_object_layout);
     register_one(L, env, "_probeMemoryHex", probe_memory_hex);
@@ -3090,7 +3090,7 @@ void register_vm_api(void* L, void* env)
             Value original_info = *(Value*)g_engine.table_get((void*)original_table.value, &info_key);
             Value wrapper = *(Value*)g_engine.table_get(debug, &info_key);
             if (original_info.tag == 8)
-                put(L, registry_map(L, "__basalt_closure_origin_v1"), wrapper, original_info);
+                put(L, registry_map(L, "__prism_closure_origin_v1"), wrapper, original_info);
         }
     }
     register_one(L, debug, "getconstant", getconstant);
@@ -3103,7 +3103,7 @@ void register_vm_api(void* L, void* env)
     register_one(L, debug, "setstack", setstack);
     register_one(L, debug, "getproto", getproto);
     register_one(L, debug, "getprotos", getprotos);
-#if BASALT_ARM_744
+#if PRISM_ARM_744
     register_one(L, debug, "setname", debug_setname);
     register_one(L, debug, "setinfo", debug_setinfo);
 #endif

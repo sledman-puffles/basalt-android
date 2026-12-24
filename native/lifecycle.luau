@@ -1,21 +1,21 @@
 return function(env, shared)
-    if shared.__basaltLifecycle then
-        env.queue_on_teleport = shared.__basaltLifecycle.queue
+    if shared.__prismLifecycle then
+        env.queue_on_teleport = shared.__prismLifecycle.queue
         env.queueonteleport = env.queue_on_teleport
         env.syn.queue_on_teleport = env.queue_on_teleport
-        env.clearteleportqueue = shared.__basaltLifecycle.clear
+        env.clearteleportqueue = shared.__prismLifecycle.clear
         shared.clearteleportqueue = env.clearteleportqueue
         return
     end
     local http = env.cloneref(game:GetService("HttpService"))
-    local queuePath = "basalt/teleport-queue.json"
+    local queuePath = "prism/teleport-queue.json"
     local pending, total = {}, 0
     local state = {}
-    shared.__basaltLifecycle = state
+    shared.__prismLifecycle = state
     function state.queue(source)
         assert(type(source) == "string" and source:match("%S"), "queue_on_teleport expects source code")
         assert(#pending < 64 and total + #source <= 8 * 1024 * 1024, "teleport queue exceeds 64 scripts or 8 MiB")
-        if not env.isfolder("basalt") then env.makefolder("basalt") end
+        if not env.isfolder("prism") then env.makefolder("prism") end
         local nextQueue = table.clone(pending)
         nextQueue[#nextQueue + 1] = source
         env.writefile(queuePath, http:JSONEncode(nextQueue))
@@ -63,15 +63,15 @@ return function(env, shared)
             end
         end
         local ready, failure = pcall(function()
-            local folder="basalt/autoexec"
-            if not env.isfolder("basalt") then env.makefolder("basalt") end
+            local folder="prism/autoexec"
+            if not env.isfolder("prism") then env.makefolder("prism") end
             if not env.isfolder(folder) then env.makefolder(folder) end
             if env.isfolder("autoexec") then
                 local old=env.listfiles("autoexec")
                 table.sort(old)
                 for _,path in old do
                     local name=path:match("^autoexec/([^/]+)$")
-                    if name and name~="basalt-ui-preview.luau" and name~="basalt-autoexec-bridge.luau" and
+                    if name and name~="prism-ui-preview.luau" and name~="prism-autoexec-bridge.luau" and
                         (name:match("%.lua$") or name:match("%.luau$")) and env.isfile(path) then
                         local target=folder.."/"..name
                         if env.isfile(target) then
@@ -83,7 +83,7 @@ return function(env, shared)
                 end
             end
             local enabled=true
-            local loaded,serialized=pcall(env.readfile,".basalt/settings.json")
+            local loaded,serialized=pcall(env.readfile,".prism/settings.json")
             if loaded and type(serialized)=="string" and #serialized<=4096 then
                 local decoded,settings=pcall(function() return http:JSONDecode(serialized) end)
                 if decoded and type(settings)=="table" and type(settings.preferences)=="table" and

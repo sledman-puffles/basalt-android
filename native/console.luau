@@ -1,5 +1,5 @@
 return function(env, sharedEnvironment, compile, entry, diagnostics, actorRuntime)
-    local bus = sharedEnvironment.__basaltConsole
+    local bus = sharedEnvironment.__prismConsole
     if not bus then
         bus = {history={}, listeners={}, sources={}, serial=0}
         function bus.publish(text, kind)
@@ -26,7 +26,7 @@ return function(env, sharedEnvironment, compile, entry, diagnostics, actorRuntim
                 end
             end)
         end
-        sharedEnvironment.__basaltConsole = bus
+        sharedEnvironment.__prismConsole = bus
     end
     bus.sources[debug.info(entry, "s")] = true
     local roblox = getmetatable(sharedEnvironment).__index
@@ -57,13 +57,13 @@ return function(env, sharedEnvironment, compile, entry, diagnostics, actorRuntim
     local function openConsole()
         if bus.window then return bus.window end
         local gui = Instance.new("ScreenGui")
-        gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "BasaltConsole", false, 1000
+        gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "PrismConsole", false, 1000
         local panel = Instance.new("Frame")
         panel.Name, panel.Size, panel.Position = "Window", UDim2.fromScale(0.8, 0.65), UDim2.fromScale(0.1, 0.15)
         panel.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
         panel.Parent = gui
         local title = Instance.new("TextLabel")
-        title.Name, title.Text, title.Size = "Title", "Basalt Console", UDim2.new(1, -44, 0, 34)
+        title.Name, title.Text, title.Size = "Title", "Prism Console", UDim2.new(1, -44, 0, 34)
         title.BackgroundTransparency, title.TextColor3, title.Font = 1, Color3.new(1, 1, 1), Enum.Font.Code
         title.TextSize, title.Parent = 16, panel
         local close = Instance.new("TextButton")
@@ -133,7 +133,7 @@ return function(env, sharedEnvironment, compile, entry, diagnostics, actorRuntim
     env.rconsoleinfo = env.print
     env.loadstring = function(source, name)
         bus.serial += 1
-        local compiled, problem = compile(source, (name or "=Basalt") .. " [" .. bus.serial .. "]")
+        local compiled, problem = compile(source, (name or "=Prism") .. " [" .. bus.serial .. "]")
         if compiled then bus.sources[debug.info(compiled, "s")] = true end
         return compiled, problem
     end

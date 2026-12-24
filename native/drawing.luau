@@ -1,14 +1,14 @@
 return function(env, shared)
-    local state = shared.__basalt_drawing
+    local state = shared.__prism_drawing
     if not state then
         state = {objects = {}, nextImage = 0}
-        shared.__basalt_drawing = state
+        shared.__prism_drawing = state
     end
 
     local function root()
         if state.root and state.root.Parent then return state.root end
         local gui = Instance.new("ScreenGui")
-        gui.Name = "Basalt_Drawings"
+        gui.Name = "Prism_Drawings"
         gui.ResetOnSpawn = false
         gui.IgnoreGuiInset = true
         gui.DisplayOrder = 1000
@@ -87,8 +87,8 @@ return function(env, shared)
             item.ZIndex = z
             if #props.Data > 0 then
                 state.nextImage += 1
-                local path = "basalt-drawings/" .. tostring(state.nextImage) .. ".png"
-                env.makefolder("basalt-drawings")
+                local path = "prism-drawings/" .. tostring(state.nextImage) .. ".png"
+                env.makefolder("prism-drawings")
                 env.writefile(path, props.Data)
                 item.Image = env.getcustomasset(path)
                 env.delfile(path)

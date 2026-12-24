@@ -10,7 +10,7 @@ return function(env)
         local class = self.ClassName
         local methods = blocked[class]
         if methods and methods[method:lower()] then
-            error("Basalt security: " .. class .. "." .. method .. " is blocked for executor scripts", 3)
+            error("Prism security: " .. class .. "." .. method .. " is blocked for executor scripts", 3)
         end
     end
     local function cleanup()
