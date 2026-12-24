@@ -1,7 +1,66 @@
-# Basalt native build (arm64-v8a or x86_64)
+# Basalt native build (Android arm64-v8a/x86_64 or Linux x86_64 preload)
+PLATFORM ?= android
 NDK    := $(or $(ANDROID_NDK_HOME),$(HOME)/android-tools/ndk/android-ndk-r28b)
 ANDROID_API := $(strip $(shell cat android_api.txt))
 ABI ?= arm64-v8a
+MODE ?= release
+ARM_ENGINE ?= 743
+ARM_FULL ?= 0
+NATIVE_ABS := $(abspath .)
+LUAU_DIR := ../luau
+LUAU_ABS := $(abspath $(LUAU_DIR))
+LUAU_BUILD := $(LUAU_DIR)/build
+HOST_CXX := c++
+
+ifeq ($(PLATFORM),linux)
+ifeq ($(filter $(MODE),release development),)
+$(error MODE must be release or development)
+endif
+CC     := gcc
+CXX    := g++
+BUILD_DIR := .build/linux-x86_64/$(MODE)
+LUAU_LIBS := $(LUAU_BUILD)/libLuau.Compiler.a $(LUAU_BUILD)/libLuau.Ast.a \
+             $(LUAU_BUILD)/libLuau.Bytecode.a $(LUAU_BUILD)/libLuau.Common.a
+LINUX_CFLAGS := -O2 -fPIC -fvisibility=hidden -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+                -ffunction-sections -fdata-sections -fno-ident -Wall -Wextra -I. \
+                -DBASALT_LINUX=1 -DBASALT_DEV_BRIDGE=$(if $(filter development,$(MODE)),1,0)
+CFLAGS := $(LINUX_CFLAGS)
+LDFLAGS := -ldl -lpthread -lm
+OUT := $(if $(filter development,$(MODE)),libbasalt-linux-x86_64-dev.so,libbasalt-linux-x86_64.so)
+SRC := linux_start.c engine.c hook.c hook_x86.c x86_executor.c http_bridge.c linux_device.c
+OBJS := $(addprefix $(BUILD_DIR)/,$(SRC:.c=.o) compiler_bridge.o httpget_rewrite.o)
+
+all: $(OUT)
+
+.PHONY: all development
+development:
+	$(MAKE) PLATFORM=linux MODE=development all
+
+$(OUT): $(OBJS) $(LUAU_LIBS) linux_exports.map
+	$(CXX) -shared -Wl,--gc-sections \
+		-Wl,--exclude-libs,ALL -Wl,-z,relro,-z,now,-z,noexecstack \
+		-Wl,--version-script=linux_exports.map -Wl,--build-id=none -Wl,-O2 \
+		$(OBJS) $(LUAU_LIBS) -o $(OUT) $(LDFLAGS)
+	@ls -la $(OUT)
+
+$(BUILD_DIR)/%.o: %.c engine.h hook.h build_config.h compiler_bridge.h http_bridge.h device_http.h linux_exports.map Makefile | $(BUILD_DIR)
+	$(CC) -std=c11 -D_GNU_SOURCE $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR):
+	mkdir -p $@
+
+$(BUILD_DIR)/compiler_bridge.o: compiler_bridge.cpp compiler_bridge.h httpget_rewrite.h numeric_locale.h Makefile | $(BUILD_DIR)
+	$(CXX) -std=c++17 $(CFLAGS) -fvisibility-inlines-hidden \
+		-I$(LUAU_DIR)/Compiler/include -I$(LUAU_DIR)/Ast/include \
+		-I$(LUAU_DIR)/Bytecode/include -I$(LUAU_DIR)/Common/include -c $< -o $@
+
+$(BUILD_DIR)/httpget_rewrite.o: httpget_rewrite.cpp httpget_rewrite.h Makefile | $(BUILD_DIR)
+	$(CXX) -std=c++17 $(CFLAGS) -fvisibility-inlines-hidden \
+		-I$(LUAU_DIR)/Compiler/include -I$(LUAU_DIR)/Ast/include \
+		-I$(LUAU_DIR)/Bytecode/include -I$(LUAU_DIR)/Common/include -c $< -o $@
+
+else
+
 ifeq ($(ABI),arm64-v8a)
 TARGET := aarch64-linux-android
 else ifeq ($(ABI),x86_64)
@@ -11,9 +70,6 @@ $(error ABI must be arm64-v8a or x86_64)
 endif
 CC     := $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(TARGET)$(ANDROID_API)-clang
 CXX    := $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(TARGET)$(ANDROID_API)-clang++
-MODE ?= release
-ARM_ENGINE ?= 743
-ARM_FULL ?= 0
 ifeq ($(ABI),arm64-v8a)
 ifneq ($(filter $(ARM_ENGINE),743 744),$(ARM_ENGINE))
 $(error ARM_ENGINE must be 743 or 744)
@@ -24,9 +80,6 @@ $(error MODE must be release or development)
 endif
 BUILD_DIR := .build/$(ABI)/$(MODE)/api$(ANDROID_API)/engine$(ARM_ENGINE)/full$(ARM_FULL)
 LUAU_ANDROID := luau-android-$(ABI)-api$(ANDROID_API)
-NATIVE_ABS := $(abspath .)
-LUAU_DIR := ../luau
-LUAU_ABS := $(abspath $(LUAU_DIR))
 HARDEN := -O2 -fPIC -fvisibility=hidden -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
           -ffunction-sections -fdata-sections -flto=thin \
           -fno-ident \
@@ -37,18 +90,15 @@ CFLAGS := $(HARDEN) -Wall -Wextra -I. -DBASALT_DEV_BRIDGE=$(if $(filter developm
 LDFLAGS := -llog -ldl
 OUT    := $(if $(filter arm64-v8a,$(ABI)),$(if $(filter 744,$(ARM_ENGINE)),libbasalt-744$(if $(filter 1,$(ARM_FULL)),-full,)$(if $(filter development,$(MODE)),-dev,).so,$(if $(filter development,$(MODE)),libbasalt-dev.so,libbasalt.so)),$(if $(filter development,$(MODE)),libdecode-x86_64-dev.so,libdecode-x86_64.so))
 SRC    := executor.c engine.c hook.c hook_x86.c x86_executor.c runtime_protection.c loader.c embedded_bytecode.c workspace.c workspace_paths.c http_bridge.c device_http.c vm_api.c rnet.c sha384.c legacy_diagnostics.c linux_bytecode_compat.c
-HOST_CXX := c++
-LUAU_BUILD := $(LUAU_DIR)/build
+ANDROID_LIBS := $(LUAU_ANDROID)/libLuau.Compiler.a $(LUAU_ANDROID)/libLuau.Ast.a \
+                $(LUAU_ANDROID)/libLuau.Bytecode.a $(LUAU_ANDROID)/libLuau.Common.a
+OBJS := $(addprefix $(BUILD_DIR)/,$(SRC:.c=.o) compiler_bridge.o httpget_rewrite.o)
 
 all: $(OUT)
 
 .PHONY: all development
 development:
 	$(MAKE) MODE=development all
-
-ANDROID_LIBS := $(LUAU_ANDROID)/libLuau.Compiler.a $(LUAU_ANDROID)/libLuau.Ast.a \
-                $(LUAU_ANDROID)/libLuau.Bytecode.a $(LUAU_ANDROID)/libLuau.Common.a
-OBJS := $(addprefix $(BUILD_DIR)/,$(SRC:.c=.o) compiler_bridge.o httpget_rewrite.o)
 
 $(OUT): $(OBJS) $(ANDROID_LIBS)
 	$(CXX) -shared -flto=thin -static-libstdc++ -Wl,--gc-sections -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,relro,-z,now,-z,noexecstack \
@@ -94,11 +144,14 @@ $(LUAU_ANDROID)/libLuau.Compiler.a:
 
 $(LUAU_ANDROID)/libLuau.Ast.a $(LUAU_ANDROID)/libLuau.Bytecode.a $(LUAU_ANDROID)/libLuau.Common.a: $(LUAU_ANDROID)/libLuau.Compiler.a
 
+endif
+
 LUAU_LIBS := $(LUAU_BUILD)/libLuau.Compiler.a $(LUAU_BUILD)/libLuau.Ast.a \
              $(LUAU_BUILD)/libLuau.Bytecode.a $(LUAU_BUILD)/libLuau.Common.a
 
 $(LUAU_BUILD)/libLuau.Compiler.a:
 	cmake -S $(LUAU_DIR) -B $(LUAU_BUILD) -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_POSITION_INDEPENDENT_CODE=ON \
 		-DLUAU_BUILD_CLI=OFF -DLUAU_BUILD_TESTS=OFF
 	cmake --build $(LUAU_BUILD) --target Luau.Compiler -j 4
 

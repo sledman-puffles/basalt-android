@@ -2,9 +2,15 @@
 #include "build_config.h"
 #include "hook.h"
 
+#ifndef BASALT_LINUX
 #include <android/log.h>
+#endif
 #include <link.h>
 #include <string.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <stdio.h>
 
 struct engine g_engine;
 
@@ -111,10 +117,11 @@ int engine_load_submitted(void* L, const char* name, const char* bytes, size_t s
 
 #if defined(__x86_64__)
 
-/* 2.744.1081 x86_64 engine (build c8f12b4f3aedbb4cd385f1398535b2b3551e34e1). */
+/* 2.750.2046 x86_64 engine (build 13370089d386084707905b264a71676e09fdd532).
+   Offsets are pinned to the Sober/Nightcap 2.750 x86_64 payload. */
 static const unsigned char x86_build_id[] = {
-    0xc8,0xf1,0x2b,0x4f,0x3a,0xed,0xbb,0x4c,0xd3,0x85,
-    0xf1,0x39,0x85,0x35,0xb2,0xb3,0x55,0x1e,0x34,0xe1,
+    0x13,0x37,0x00,0x89,0xd3,0x86,0x08,0x47,0x07,0x90,
+    0x5b,0x26,0x4a,0x71,0x67,0x6e,0x09,0xfd,0xd5,0x32,
 };
 
 static int x86_check(uintptr_t offset, uint64_t w0, uint64_t w1) {
@@ -171,43 +178,180 @@ static int x86_discover_note(struct dl_phdr_info* info, size_t size, void* data)
     return 1;
 }
 
+#ifdef BASALT_LINUX
+static int x86_note_scan_memory(uintptr_t base);
+/* Nightcap/Mocktail maps libroblox.so with its own ELF loader, so it is not
+   present in glibc's dl_iterate_phdr list. Discover it from /proc/self/maps.
+   Sober maps the same libroblox image into an anonymous memfd, so fall back
+   to validating large executable mappings against the pinned build ID. */
+static int linux_find_libroblox(uintptr_t* base_out, uintptr_t* text_out, size_t* size_out) {
+    FILE* maps = fopen("/proc/self/maps", "r");
+    if (!maps) return 0;
+    char line[1024];
+    uintptr_t lowest_zero = 0, lowest = UINTPTR_MAX, highest = 0;
+    uintptr_t candidates[8];
+    size_t candidate_sizes[8];
+    int candidate_count = 0;
+    int found = 0;
+    while (fgets(line, sizeof(line), maps)) {
+        unsigned long start = 0, end = 0, offset = 0;
+        char perms[8] = {0}, path[512] = {0};
+        int fields = sscanf(line, "%lx-%lx %7s %lx %*s %*s %511[^\n]", &start, &end, perms, &offset, path);
+        if (fields < 4) continue;
+        if (fields >= 5 && path[0] && strstr(path, "libroblox.so")) {
+            const char* name = strrchr(path, '/');
+            name = name ? name + 1 : path;
+            if (strcmp(name, "libroblox.so") == 0) {
+                found = 1;
+                if (offset == 0 && (!lowest_zero || start < lowest_zero)) lowest_zero = start;
+                if (start < lowest) lowest = start;
+                if (end > highest) highest = end;
+                continue;
+            }
+        }
+        /* Sober: libroblox's R E LOAD is mapped at offset 0 of a large memfd. */
+        if (strchr(perms, 'r') && strchr(perms, 'x') && offset == 0 &&
+            end > start && (end - start) >= 0x3000000 && (end - start) <= 0x40000000 &&
+            candidate_count < 8) {
+            candidates[candidate_count] = (uintptr_t)start;
+            candidate_sizes[candidate_count] = (size_t)(end - start);
+            ++candidate_count;
+        }
+    }
+    fclose(maps);
+    if (found && highest) {
+        uintptr_t base = lowest_zero ? lowest_zero : lowest;
+        *base_out = base;
+        *text_out = base;
+        *size_out = (size_t)(highest - base);
+        return 1;
+    }
+    for (int i = 0; i < candidate_count; ++i) {
+        if (x86_note_scan_memory(candidates[i])) {
+            *base_out = candidates[i];
+            *text_out = candidates[i];
+            *size_out = candidate_sizes[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int x86_note_scan_memory(uintptr_t base) {
+    ElfW(Ehdr) header;
+    memcpy(&header, (const void*)base, sizeof(header));
+    if (memcmp(header.e_ident, ELFMAG, SELFMAG) != 0) return 0;
+    for (size_t i = 0; i < header.e_phnum; ++i) {
+        ElfW(Phdr) ph;
+        memcpy(&ph, (const void*)(base + header.e_phoff + i * header.e_phentsize), sizeof(ph));
+        if (ph.p_type != PT_NOTE) continue;
+        const unsigned char* p = (const unsigned char*)(base + ph.p_vaddr);
+        size_t offset = 0;
+        while (ph.p_memsz - offset >= sizeof(ElfW(Nhdr))) {
+            ElfW(Nhdr) note;
+            memcpy(&note, p + offset, sizeof(note));
+            size_t name_size = ((size_t)note.n_namesz + 3) & ~(size_t)3;
+            size_t desc_size = ((size_t)note.n_descsz + 3) & ~(size_t)3;
+            size_t remaining = ph.p_memsz - offset - sizeof(note);
+            if (name_size > remaining || desc_size > remaining - name_size) break;
+            if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 &&
+                note.n_descsz == sizeof(x86_build_id) &&
+                !memcmp(p + offset + sizeof(note), "GNU", 4) &&
+                !memcmp(p + offset + sizeof(note) + name_size, x86_build_id, sizeof(x86_build_id)))
+                return 1;
+            offset += sizeof(note) + name_size + desc_size;
+        }
+    }
+    return 0;
+}
+
+int engine_library_ready(void) {
+    uintptr_t base = 0, text = 0;
+    size_t size = 0;
+    return linux_find_libroblox(&base, &text, &size);
+}
+#endif
+
 int engine_init(void) {
     memset(&g_engine, 0, sizeof(g_engine));
     if (dl_iterate_phdr(discover_library, NULL) != 1 || !g_engine.text_start || !g_engine.text_size) {
+#ifdef BASALT_LINUX
+        uintptr_t base = 0, text = 0;
+        size_t size = 0;
+        if (!linux_find_libroblox(&base, &text, &size)) {
+            LOGE("libroblox.so executable segment not found");
+            return -1;
+        }
+        g_engine.base = base;
+        g_engine.text_start = text;
+        g_engine.text_size = size;
+#else
         LOGE("libroblox.so executable segment not found");
         return -1;
+#endif
     }
     struct x86_note_state state = {0};
     state.base = g_engine.base;
-    // Reuse the phdr walk for the note scan.
-    if (dl_iterate_phdr(x86_discover_note, &state) != 1 || !x86_note_scan(&state)) {
-        LOGE("x86 engine build ID mismatch; expected 2.744.1081");
+    int notes_ok = dl_iterate_phdr(x86_discover_note, &state) == 1 && state.count && x86_note_scan(&state);
+#ifdef BASALT_LINUX
+    if (!notes_ok) notes_ok = x86_note_scan_memory(g_engine.base);
+#endif
+    if (!notes_ok) {
+        LOGE("x86 engine build ID mismatch; expected 2.750.2046");
         return -1;
     }
 
-    if (!x86_check(0x026F01A8, 0x56415741E5894855ull, 0xFB8948D689415053ull) || // lua_resume
-        !x86_check(0x026EB892, 0x56415741E5894855ull, 0xEC83485354415541ull) || // luau_load
-        !x86_check(0x026EC3C5, 0x56415741E5894855ull, 0xEC83485354415541ull) || // luaD_pcall
-        !x86_check(0x026EC82D, 0x56415741E5894855ull, 0x5589505354415541ull) || // luaD_callint
-        !x86_check(0x02698CED, 0x1E7EF685E5894855ull, 0xC148F18958478B48ull) || // lua_type
-        !x86_check(0x026FC86D, 0x56415741E5894855ull, 0x4C10EC8348535441ull) || // lua_checkstack
-        !x86_check(0x02698048, 0x41535641E5894855ull, 0xA8078AFB8948F689ull) || // lua_pushvalue
-        !x86_check(0x026ECBD8, 0x56415741E5894855ull, 0xF78941D389485053ull))   // lua_tolstring
+    if (!x86_check(0x245b857, 0x56415741E5894855ull, 0xFB8948D689415053ull) || // lua_resume
+        !x86_check(0x245547a, 0x56415741E5894855ull, 0xEC83485354415541ull) || // luau_load
+        !x86_check(0x24566cd, 0x56415741E5894855ull, 0xEC83485354415541ull) || // luaD_pcall
+        !x86_check(0x2476058, 0x56415741E5894855ull, 0x5589505354415541ull) || // luaD_call
+        !x86_check(0x24c9413, 0x56415741E5894855ull, 0x4C10EC8348535441ull) || // lua_checkstack
+        !x86_check(0x23645cc, 0x41535641E5894855ull, 0x02478AFB8948F689ull) || // lua_pushvalue
+        !x86_check(0x236554f, 0x56415741E5894855ull, 0x894D505354415541ull) || // lua_pushcclosurek
+        !x86_check(0x2364f3d, 0x56415741E5894855ull, 0x8949D68949535441ull))   // lua_pushlstring
     {
         LOGE("x86 signature mismatch; hook disabled");
         return -1;
     }
 
-    g_engine.resume_entry = g_engine.base + 0x026F01A8;
-    g_engine.luau_load = (void*)(g_engine.base + 0x026EB892);
-    g_engine.luaD_pcall = (void*)(g_engine.base + 0x026EC3C5);
-    g_engine.luaD_callint = (void*)(g_engine.base + 0x026EC82D);
-    g_engine.check_stack = (void*)(g_engine.base + 0x026FC86D);
-    g_engine.lua_pushvalue = (void*)(g_engine.base + 0x02698048);
-    g_engine.lua_pushcclosurek = (void*)(g_engine.base + 0x026991AB);
-    g_engine.new_string = (void*)(g_engine.base + 0x02697ADF);
+    g_engine.resume_entry = g_engine.base + 0x245b857;
+    g_engine.luau_load = (void*)(g_engine.base + 0x245547a);
+    g_engine.luaD_pcall = (void*)(g_engine.base + 0x24566cd);
+    g_engine.luaD_callint = (void*)(g_engine.base + 0x2476058);
+    g_engine.check_stack = (void*)(g_engine.base + 0x24c9413);
+    g_engine.lua_pushvalue = (void*)(g_engine.base + 0x23645cc);
+    g_engine.lua_pushcclosurek = (void*)(g_engine.base + 0x236554f);
+    g_engine.lua_pushlstring = (void*)(g_engine.base + 0x2364f3d);
+    g_engine.new_string = NULL;
     LOGI("verified x86 build: engine=%p resume=%p code=%zu",
          (void*)g_engine.base, (void*)g_engine.resume_entry, g_engine.text_size);
+    return 0;
+}
+
+/* The 2.750 loadsafe rejects unsigned chunks >= 0x118 bytes after comparing
+   the verifier result with 1. Compare with 0x7f so the rejection branch is
+   never taken; the verifier itself still runs. Site is pinned to 2.750.2046
+   (0x3533cb5: 83 f8 01 75 -> 83 f8 7f 75). */
+int engine_patch_signature_check(void) {
+    uintptr_t site = g_engine.base + 0x3533cb5;
+    unsigned char expected[4] = {0x83, 0xf8, 0x01, 0x75};
+    if (memcmp((const void*)site, expected, sizeof(expected)) != 0) {
+        LOGE("signature check site mismatch at +0x%lx", (unsigned long)0x3533cb5);
+        return -1;
+    }
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) return -1;
+    uintptr_t start = site & ~(uintptr_t)(page - 1);
+    size_t span = (size_t)page;
+    if (mprotect((void*)start, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("signature check page is not writable: %s", strerror(errno));
+        return -1;
+    }
+    *(volatile unsigned char*)(site + 2) = 0x7f;
+    __builtin___clear_cache((char*)site, (char*)site + 4);
+    if (mprotect((void*)start, span, PROT_READ | PROT_EXEC) != 0)
+        LOGE("could not restore executable protection after signature patch");
+    LOGI("bytecode signature check disabled");
     return 0;
 }
 

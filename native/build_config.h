@@ -1,4 +1,5 @@
 #pragma once
+#include <stdarg.h>
 
 #ifndef BASALT_DEV_BRIDGE
 #define BASALT_DEV_BRIDGE 0
@@ -14,7 +15,26 @@
 #error "Memory diagnostics cannot be enabled in a release build"
 #endif
 
-#if BASALT_DEV_BRIDGE
+#if BASALT_DEV_BRIDGE && defined(BASALT_LINUX)
+#include <stdio.h>
+#include <stdlib.h>
+static inline void basalt_linux_log(const char* level, const char* format, ...)
+{
+    const char* path = getenv("BASALT_LOG_FILE");
+    if (!path || !path[0]) path = "/tmp/basalt-linux.log";
+    FILE* file = fopen(path, "a");
+    if (!file) return;
+    va_list args;
+    va_start(args, format);
+    fprintf(file, "%s ", level);
+    vfprintf(file, format, args);
+    fputc('\n', file);
+    fclose(file);
+    va_end(args);
+}
+#define LOGI(...) basalt_linux_log("I", __VA_ARGS__)
+#define LOGE(...) basalt_linux_log("E", __VA_ARGS__)
+#elif BASALT_DEV_BRIDGE
 #include <android/log.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "basalt", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "basalt", __VA_ARGS__)

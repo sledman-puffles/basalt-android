@@ -58,5 +58,7 @@ struct engine {
 extern struct engine g_engine;
 
 int engine_init(void);
+int engine_library_ready(void);
+int engine_patch_signature_check(void);
 int engine_load_submitted(void* L, const char* name, const char* bytes, size_t size, int env);
 int engine_install_bytecode_gate(void);

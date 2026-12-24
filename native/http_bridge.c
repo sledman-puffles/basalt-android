@@ -18,7 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <ctype.h>
-#if BASALT_DEV_BRIDGE
+#if BASALT_DEV_BRIDGE && !defined(BASALT_LINUX)
 #include <android/log.h>
 #endif
 
@@ -26,6 +26,10 @@
 #define HTTP_HOST "10.0.2.2"
 #define HTTP_PORT 17981
 #endif
+#define TAG_NIL 0
+#define TAG_BOOLEAN 1
+#define TAG_NUMBER 3
+#define TAG_STRING 5
 #define HTTP_MAX_ENVELOPE (6u * 8u * 1024u * 1024u + 64u * 1024u)
 #define HTTP_MAX_JOBS 64
 
@@ -46,7 +50,11 @@ static struct job jobs[HTTP_MAX_JOBS];
 static uint32_t next_id;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
-#if defined(__x86_64__) || (defined(BASALT_ARM_744) && BASALT_ARM_744)
+#if defined(__x86_64__)
+static TValue* base(void* L) { return *(TValue**)((uint8_t*)L + 0x20); }
+static TValue* top(void* L) { return *(TValue**)((uint8_t*)L + 0x38); }
+#define L_TOP_OFFSET 0x38
+#elif (defined(BASALT_ARM_744) && BASALT_ARM_744)
 static TValue* base(void* L) { return *(TValue**)((uint8_t*)L + 0x58); }
 static TValue* top(void* L) { return *(TValue**)((uint8_t*)L + 0x70); }
 #define L_TOP_OFFSET 0x70
@@ -68,35 +76,34 @@ static void push(void* L, TValue value)
 static void push_string(void* L, const char* bytes, size_t length)
 {
 #if defined(__x86_64__)
-    push(L, (TValue){.value=(uintptr_t)g_engine.new_string(L, bytes, length), .tag=6});
-#else
-    g_engine.lua_pushlstring(L, bytes, length);
+    if (!g_engine.check_stack(L, 1)) return;
 #endif
+    g_engine.lua_pushlstring(L, bytes, length);
 }
 static void push_boolean(void* L, int value)
 {
 #if defined(__x86_64__)
-    push(L, (TValue){.value=value != 0, .tag=1});
+    push(L, (TValue){.value=value != 0, .tag=TAG_BOOLEAN});
 #else
     g_engine.lua_pushboolean(L, value);
 #endif
 }
 static void push_number(void* L, double number)
 {
-    TValue result = {.tag=3};
+    TValue result = {.tag=TAG_NUMBER};
     memcpy(&result.value, &number, 8);
     push(L, result);
 }
 static int failure(void* L, const char* message)
 {
-    push(L, (TValue){0});
+    push(L, (TValue){.tag=TAG_NIL});
     push_string(L, message, strlen(message));
     return 2;
 }
 static int poll_failure(void* L, const char* message)
 {
     push_boolean(L, 1);
-    push(L, (TValue){0});
+    push(L, (TValue){.tag=TAG_NIL});
     push_string(L, message, strlen(message));
     return 3;
 }
@@ -282,7 +289,7 @@ finish:
 static int request_start(void* L)
 {
     TValue* args = base(L);
-    if (top(L) <= args || args[0].tag != 6)
+    if (top(L) <= args || args[0].tag != TAG_STRING)
         return failure(L, "request expects a JSON-encoded table");
     uintptr_t value = args[0].value;
     uint32_t length = *(uint32_t*)(value + 0x14);
@@ -297,7 +304,7 @@ static int request_start(void* L)
     }
     if (!task)
     {
-#if BASALT_DEV_BRIDGE
+#if BASALT_DEV_BRIDGE && !defined(BASALT_LINUX)
         int pending = 0, completed = 0;
         for (int i = 0; i < HTTP_MAX_JOBS; ++i)
             if (jobs[i].state == 1) ++pending;
@@ -333,7 +340,7 @@ static int request_start(void* L)
 static int request_poll(void* L)
 {
     TValue* args = base(L);
-    if (top(L) <= args || args[0].tag != 3)
+    if (top(L) <= args || args[0].tag != TAG_NUMBER)
         return poll_failure(L, "request poll expects an ID");
     double id_number;
     memcpy(&id_number, &args[0].value, 8);
@@ -363,7 +370,7 @@ static int request_poll(void* L)
         free(response);
         return 2;
     }
-    push(L, (TValue){0});
+    push(L, (TValue){.tag=TAG_NIL});
     push_string(L, error, strlen(error));
     return 3;
 }
@@ -371,7 +378,7 @@ static int request_poll(void* L)
 static int request_await(void* L)
 {
     TValue* args = base(L);
-    if (top(L) <= args || args[0].tag != 3) return poll_failure(L, "request wait expects an ID");
+    if (top(L) <= args || args[0].tag != TAG_NUMBER) return poll_failure(L, "request wait expects an ID");
     double number;
     memcpy(&number, &args[0].value, sizeof(number));
     if (number < 1 || number > UINT32_MAX || number != (uint32_t)number)
@@ -400,7 +407,7 @@ static int request_await(void* L)
 static int request_cancel(void* L)
 {
     TValue* args = base(L);
-    if (top(L) <= args || args[0].tag != 3) return 0;
+    if (top(L) <= args || args[0].tag != TAG_NUMBER) return 0;
     double number;
     memcpy(&number, &args[0].value, sizeof(number));
     if (number < 1 || number > UINT32_MAX || number != (uint32_t)number) return 0;
@@ -420,13 +427,14 @@ static int request_cancel(void* L)
 static void register_one(void* L, void* env, const char* name, int (*func)(void*))
 {
     g_engine.lua_pushcclosurek(L, func, name, 0, NULL);
-    TValue key = {.value=(uintptr_t)g_engine.new_string(L, name, strlen(name)), .tag=6};
-    TValue closure = top(L)[-1];
+    g_engine.lua_pushlstring(L, name, strlen(name));
+    TValue key = top(L)[-1];
+    TValue closure = top(L)[-2];
     TValue* slot = g_engine.table_set(L, env, &key);
     *slot = closure;
     if ((*((uint8_t*)env + 1) & 4) && (*((uint8_t*)closure.value + 1) & 3))
         g_engine.table_barrier(L, env, (void*)closure.value);
-    *(TValue**)((uint8_t*)L + L_TOP_OFFSET) = top(L) - 1;
+    *(TValue**)((uint8_t*)L + L_TOP_OFFSET) = top(L) - 2;
 }
 
 void register_http_bridge(void* L, void* env)

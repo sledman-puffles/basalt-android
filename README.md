@@ -27,8 +27,24 @@
 
 </div>
 
-Basalt targets Roblox 2.744.1081 on ARM64. This repository contains the
-native runtime, Luau integration, Android helpers, editor, and test tools.
+Basalt targets Roblox 2.744.1081 on ARM64 for Android and Roblox 2.750.2046
+x86_64 on Linux through Nightcap/Mocktail and Sober. This repository contains
+the native runtime, Luau integration, Android helpers, Linux preload port,
+custom Linux client, editor, and test tools.
+
+## Linux port
+
+Build the Linux x86_64 preload library:
+
+```sh
+make -C native PLATFORM=linux MODE=development -j4
+```
+
+The custom Linux client is `linux/basalt`. It starts Nightcap in Flatpak,
+injects the library inside the sandbox, and provides `launch`, `exec`, `repl`,
+`status`, `log`, `workspace`, and `stop` commands. Nightcap is the supported
+backend. Sober support is experimental because Sober has anti-tamper. See
+[linux/README.md](linux/README.md) for details.
 
 ## Features
 

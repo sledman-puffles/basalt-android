@@ -1,4 +1,4 @@
-// Decode x86_64 (2.744.1081): engine-driven load/pcall path.
+// Decode x86_64 (2.750.2046): engine-driven load/pcall path.
 #include "engine.h"
 #include "hook.h"
 #include "build_config.h"
@@ -16,24 +16,77 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(__x86_64__)
 
-#define CHANNEL "/sdcard/Android/data/com.roblox.client/files/decode"
-#define IN_DIR CHANNEL "/in"
-#define OUT_DIR CHANNEL "/out"
-#define SESSION OUT_DIR "/session.txt"
-#define LOG_PATH OUT_DIR "/log.txt"
-#define WORKSPACE "/storage/emulated/0/Decode"
-#define AUTOEXEC WORKSPACE "/autoexec"
+/* 2.750.2046 x86_64 lua_State offsets measured from the pinned payload. */
+#define L_TOP 0x38
+#define L_GLOBAL 0x18
+#define L_CI 0x30
+#define L_BASE 0x20
+#define L_STACK 0x40
+#define L_EXTRA 0x60
+#define L_BASE_CI 0x50
+#define CLOSURE_ENV 0x10
+#define CLOSURE_PROTO 0x18
+#define PROTO_CAPS 0x28
+#define PROTO_CHILDREN 0x90
+#define PROTO_SIZEP 0x9c
+/* Roblox 2.750 Luau TValue tags (verified from lua_pushlstring and
+   lua_pushcclosurek): string=5, table=6, function=7. */
+#define TAG_NIL 0
+#define TAG_BOOLEAN 1
+#define TAG_NUMBER 3
+#define TAG_STRING 5
+#define TAG_TABLE 6
+#define TAG_FUNCTION 7
 
-/* 2.744.1081 x86_64 lua_State offsets measured live. */
-#define L_TOP 0x70
-#define L_GLOBAL 0x78
-#define L_CI 0x50
-#define L_BASE_CI 0x18
-#define CLOSURE_ENV 0x18
+/* Linux channel/workspace paths, initialised from BASALT_DATA_DIR or
+   XDG_DATA_HOME/basalt (default $HOME/.local/share/basalt). */
+static char basalt_channel_dir[512];
+static char basalt_in_dir[560];
+static char basalt_out_dir[560];
+static char basalt_workspace_dir[560];
+static char basalt_autoexec_dir[600];
+static char basalt_log_path[560];
+static char basalt_session_path[560];
+#define CHANNEL basalt_channel_dir
+#define IN_DIR basalt_in_dir
+#define OUT_DIR basalt_out_dir
+#define SESSION basalt_session_path
+#define LOG_PATH basalt_log_path
+#define WORKSPACE basalt_workspace_dir
+#define AUTOEXEC basalt_autoexec_dir
+
+static uint64_t full_caps_mask = ~(uint64_t)0;
+static uint64_t identity_caps_mask = 0x203fffffffffff3fULL;
+
+static void init_paths(void) {
+    char root[400];
+    const char* base = getenv("BASALT_DATA_DIR");
+    if (base && base[0]) {
+        snprintf(root, sizeof(root), "%s", base);
+    } else {
+        const char* xdg = getenv("XDG_DATA_HOME");
+        if (xdg && xdg[0]) snprintf(root, sizeof(root), "%s/basalt", xdg);
+        else {
+            const char* home = getenv("HOME");
+            if (!home || !home[0]) home = "/tmp";
+            snprintf(root, sizeof(root), "%s/.local/share/basalt", home);
+        }
+    }
+    size_t n = strlen(root);
+    while (n > 1 && root[n - 1] == '/') root[--n] = 0;
+    snprintf(CHANNEL, sizeof(basalt_channel_dir), "%s/channel", root);
+    snprintf(IN_DIR, sizeof(basalt_in_dir), "%s/channel/in", root);
+    snprintf(OUT_DIR, sizeof(basalt_out_dir), "%s/channel/out", root);
+    snprintf(SESSION, sizeof(basalt_session_path), "%s/channel/out/session.txt", root);
+    snprintf(LOG_PATH, sizeof(basalt_log_path), "%s/channel/out/log.txt", root);
+    snprintf(WORKSPACE, sizeof(basalt_workspace_dir), "%s/workspace", root);
+    snprintf(AUTOEXEC, sizeof(basalt_autoexec_dir), "%s/workspace/autoexec", root);
+}
 
 typedef struct { uint64_t value; uint32_t extra, tag; } Value;
 
@@ -43,8 +96,6 @@ static const uint8_t donor_probe_bytecode[] = {9,3,1,6,115,99,114,105,112,116,0,
 static uintptr_t donor_env;
 static uintptr_t donor_mask_ptr;
 static uintptr_t donor_global;
-static _Thread_local const uint8_t* loading_bytecode;
-static int (*original_bytecode_gate)(void*, const char*, const char*, size_t, int);
 
 struct command_context {
     const uint8_t* data;
@@ -52,11 +103,13 @@ struct command_context {
     const char* token;
     char result[512];
     int load_status;
+    int exec_status;
     int has_result;
     uintptr_t original_top;   // L->top before execution; restored when done
     uintptr_t stack_base;     // L->stack, for the pcall restore offset
-    uintptr_t security, extra;
-    uint32_t old_identity, old_extra_identity;
+    uintptr_t extra;
+    uint32_t old_identity;
+    uint64_t old_caps;
     int identity_changed, job;
 };
 
@@ -97,6 +150,16 @@ static int dispatching;
 static unsigned resume_count;
 static int channel_ready;
 static int autoexec_bootstrapped;
+static int64_t completion_ready_at;
+static int64_t ready_at;
+static int ready_written;
+#define READY_WARMUP_MS 3000
+
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 static void report(const char* format, ...) {
 #if BASALT_DEV_BRIDGE
@@ -111,7 +174,7 @@ static void report(const char* format, ...) {
 }
 static void write_result(const char* token, const char* text) {
     char path[256];
-    snprintf(path, sizeof(path), OUT_DIR "/%s.cmd.log", token);
+    snprintf(path, sizeof(path), "%s/%s.cmd.log", OUT_DIR, token);
     FILE* out = fopen(path, "w");
     if (!out) return;
     fputs(text, out);
@@ -120,15 +183,15 @@ static void write_result(const char* token, const char* text) {
 
 static void describe_value(Value* slot, char* out, size_t capacity) {
     switch (slot->tag) {
-    case 0: snprintf(out, capacity, "result nil"); break;
-    case 1: snprintf(out, capacity, "result %s", (uint32_t)slot->value ? "true" : "false"); break;
-    case 3: {
+    case TAG_NIL: snprintf(out, capacity, "result nil"); break;
+    case TAG_BOOLEAN: snprintf(out, capacity, "result %s", (uint32_t)slot->value ? "true" : "false"); break;
+    case TAG_NUMBER: {
         double number;
         memcpy(&number, &slot->value, sizeof(number));
         snprintf(out, capacity, "result %.17g", number);
         break;
     }
-    case 6: {
+    case TAG_STRING: {
         const uint8_t* string = (const uint8_t*)slot->value;
         if (string) {
             uint32_t length;
@@ -144,60 +207,84 @@ static void describe_value(Value* slot, char* out, size_t capacity) {
     default: snprintf(out, capacity, "result tag=%u", slot->tag); break;
     }
 }
+static void describe_error_value(Value* slot, char* out, size_t capacity) {
+    if (slot->tag == TAG_STRING && slot->value) {
+        const uint8_t* string = (const uint8_t*)slot->value;
+        uint32_t length = 0;
+        memcpy(&length, string + 0x14, sizeof(length));
+        if (length >= capacity) length = (uint32_t)(capacity - 1);
+        memcpy(out, string + 0x18, length);
+        out[length] = 0;
+    } else {
+        describe_value(slot, out, capacity);
+    }
+}
 
 static int probe_read(uintptr_t address, void* out, size_t size);
 
 static Value* vm_top(void* L) { return *(Value**)((uint8_t*)L + L_TOP); }
-static Value* vm_base(void* L) { return *(Value**)((uint8_t*)L + 0x58); }
+static Value* vm_base(void* L) { return *(Value**)((uint8_t*)L + L_BASE); }
 static void push(void* L, Value v) {
     g_engine.check_stack(L, 1);
     *vm_top(L) = v;
     *(Value**)((uint8_t*)L + L_TOP) += 1;
 }
 static void push_text(void* L, const char* text) {
-    void* s = g_engine.new_string(L, text, strlen(text));
-    push(L, (Value){.value=(uintptr_t)s, .tag=6});
+    g_engine.lua_pushlstring(L, text, strlen(text));
 }
-static uintptr_t identity_context(void) {
-    void* (*accessor)(void*) = (void*)(g_engine.base + 0x02DB70B0);
-    return (uintptr_t)accessor((void*)(g_engine.base + 0x075C44E8));
+static uintptr_t extra_block(void* L) {
+    uintptr_t extra = 0;
+    if (!L || !probe_read((uintptr_t)L + L_EXTRA, &extra, sizeof(extra))) return 0;
+    return extra;
+}
+static uint32_t current_identity(void* L) {
+    uintptr_t extra = extra_block(L);
+    uint32_t identity = 0;
+    if (!extra || !probe_read(extra + 0x78, &identity, sizeof(identity))) return 0;
+    return identity;
 }
 static void restore_identity(struct command_context* ctx) {
-    if (!ctx->identity_changed) return;
-    *(uint32_t*)ctx->security = ctx->old_identity;
-    *(uint32_t*)(ctx->extra + 0x60) = ctx->old_extra_identity;
+    if (!ctx->identity_changed || !ctx->extra) return;
+    *(uint32_t*)(ctx->extra + 0x78) = ctx->old_identity;
+    *(uint64_t*)(ctx->extra + 0x40) = ctx->old_caps;
     ctx->identity_changed = 0;
 }
 static void set_identity(void* L, struct command_context* ctx) {
-    ctx->security = identity_context();
-    ctx->extra = *(uintptr_t*)((uint8_t*)L + 0x28);
-    ctx->old_identity = *(uint32_t*)ctx->security;
-    ctx->old_extra_identity = *(uint32_t*)(ctx->extra + 0x60);
+    uintptr_t extra = extra_block(L);
+    if (!extra) return;
+    ctx->extra = extra;
+    ctx->old_identity = current_identity(L);
+    memcpy(&ctx->old_caps, (void*)(extra + 0x40), sizeof(ctx->old_caps));
     ctx->identity_changed = 1;
-    *(uint32_t*)ctx->security = 8;
-    *(uint32_t*)(ctx->extra + 0x60) = 8;
+    *(uint32_t*)(extra + 0x78) = 8;
+    *(uint64_t*)(extra + 0x40) = identity_caps_mask;
 }
 static void prepare_proto(uintptr_t proto, unsigned depth) {
     if (!proto || depth > 128) return;
-    *(uintptr_t*)(proto + 0x38) = donor_mask_ptr;
-    uint32_t count = *(uint32_t*)(proto + 0xa8);
-    uintptr_t* children = *(uintptr_t**)(proto + 0x30);
-    if (count > 32768) return;
-    for (uint32_t i = 0; i < count; ++i) prepare_proto(children[i], depth + 1);
+    uintptr_t mask_address = 0;
+    if (!probe_read(proto + PROTO_CAPS, &mask_address, sizeof(mask_address))) return;
+    *(uintptr_t*)(proto + PROTO_CAPS) = (uintptr_t)&full_caps_mask;
+    uint32_t count = 0;
+    uintptr_t children = 0;
+    probe_read(proto + PROTO_SIZEP, &count, sizeof(count));
+    probe_read(proto + PROTO_CHILDREN, &children, sizeof(children));
+    if (!children || count > 32768) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        uintptr_t child = 0;
+        if (probe_read(children + (uintptr_t)i * sizeof(uintptr_t), &child, sizeof(child)))
+            prepare_proto(child, depth + 1);
+    }
 }
 static int load_chunk(void* L, const char* name, const uint8_t* data, size_t size, uintptr_t env) {
     int index = 0;
     if (env) {
-        push(L, (Value){.value=env, .tag=7});
+        push(L, (Value){.value=env, .tag=TAG_TABLE});
         index = (int)(vm_top(L) - vm_base(L));
     }
-    const uint8_t* previous = loading_bytecode;
-    loading_bytecode = data;
     int status = g_engine.luau_load(L, name, (const char*)data, size, index);
-    loading_bytecode = previous;
     Value function = vm_top(L)[-1];
-    if (!status && function.tag == 8 && donor_mask_ptr)
-        prepare_proto(*(uintptr_t*)(function.value + 0x18), 0);
+    if (!status && function.tag == TAG_FUNCTION)
+        prepare_proto(*(uintptr_t*)(function.value + CLOSURE_PROTO), 0);
     if (env) {
         vm_top(L)[-2] = function;
         *(Value**)((uint8_t*)L + L_TOP) -= 1;
@@ -205,12 +292,12 @@ static int load_chunk(void* L, const char* name, const uint8_t* data, size_t siz
     return status;
 }
 static int get_identity(void* L) {
-    double n = *(uint32_t*)identity_context();
+    double n = current_identity(L);
     Value v = {.tag=3}; memcpy(&v.value, &n, sizeof(n)); push(L, v);
     return 1;
 }
 static int workspace_path(Value* value, char* path, size_t capacity) {
-    if (value->tag != 6 || !value->value) return 0;
+    if (value->tag != TAG_STRING || !value->value) return 0;
     uint32_t length = *(uint32_t*)(value->value + 0x14);
     const char* name = (const char*)(value->value + 0x18);
     if (!length || length > 200 || name[0] == '/' || memchr(name, '\\', length) ||
@@ -223,13 +310,15 @@ static int workspace_path(Value* value, char* path, size_t capacity) {
             (width == 2 && name[segment] == '.' && name[segment + 1] == '.')) return 0;
         segment = i + 1;
     }
-    return snprintf(path, capacity, WORKSPACE "/%.*s", (int)length, name) < (int)capacity;
+    return snprintf(path, capacity, "%s/%.*s", WORKSPACE, (int)length, name) < (int)capacity;
 }
 static int open_workspace_file(const char* path, int writing) {
     int dir = open(WORKSPACE, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (dir < 0) return -1;
     char relative[224];
-    snprintf(relative, sizeof(relative), "%s", path + sizeof(WORKSPACE));
+    size_t workspace_length = strlen(WORKSPACE);
+    if (strncmp(path, WORKSPACE, workspace_length) || path[workspace_length] != '/') return -1;
+    snprintf(relative, sizeof(relative), "%s", path + workspace_length + 1);
     char* segment = relative;
     char* slash;
     while ((slash = strchr(segment, '/')) != NULL) {
@@ -280,16 +369,15 @@ static int x86_readfile(void* L) {
         at += (size_t)count;
     }
     close(fd);
-    void* string = g_engine.new_string(L, data, length);
+    g_engine.lua_pushlstring(L, data, length);
     free(data);
-    push(L, (Value){.value=(uintptr_t)string, .tag=6});
     return 1;
 }
 static int x86_writefile(void* L) {
     Value* args = vm_base(L);
     char path[320];
     if (vm_top(L) - args < 2 || !workspace_path(args, path, sizeof(path)) ||
-        args[1].tag != 6 || !args[1].value) {
+        args[1].tag != TAG_STRING || !args[1].value) {
         push(L, (Value){0}); push_text(L, "writefile: expected a relative path and text"); return 2;
     }
     uint32_t length = *(uint32_t*)(args[1].value + 0x14);
@@ -312,16 +400,16 @@ static int x86_writefile(void* L) {
 static int compile_source(void* L) {
     Value* args = vm_base(L);
     int argc = (int)(vm_top(L) - args);
-    if (!argc || args[0].tag != 6) {
+    if (!argc || args[0].tag != TAG_STRING) {
         push(L, (Value){0}); push_text(L, "loadstring expects a source string"); return 2;
     }
     uint32_t length = *(uint32_t*)(args[0].value + 0x14);
     if (length > 8u*1024u*1024u) {
         push(L, (Value){0}); push_text(L, "source exceeds 8 MiB"); return 2;
     }
-    uintptr_t env = argc > 2 && args[2].tag == 7 ? args[2].value : donor_env;
+    uintptr_t env = argc > 2 && args[2].tag == TAG_TABLE ? args[2].value : donor_env;
     char name[100] = "=loadstring";
-    if (argc > 1 && args[1].tag == 6) {
+    if (argc > 1 && args[1].tag == TAG_STRING) {
         size_t n = *(uint32_t*)(args[1].value + 0x14);
         if (n >= sizeof(name)) n = sizeof(name)-1;
         memcpy(name, (void*)(args[1].value + 0x18), n); name[n] = 0;
@@ -330,10 +418,8 @@ static int compile_source(void* L) {
     char* bytes = compile_encoded((const char*)(args[0].value + 0x18), length, &size);
     if (!bytes || !size || !bytes[0]) {
         push(L, (Value){0});
-        if (bytes && size > 1) {
-            void* error = g_engine.new_string(L, bytes + 1, size - 1);
-            push(L, (Value){.value=(uintptr_t)error, .tag=6});
-        } else push_text(L, "compiler failed");
+        if (bytes && size > 1) g_engine.lua_pushlstring(L, bytes + 1, size - 1);
+        else push_text(L, "compiler failed");
         free(bytes); return 2;
     }
     int status = load_chunk(L, name, (uint8_t*)bytes, size, env);
@@ -344,14 +430,15 @@ static int compile_source(void* L) {
 }
 static int script_done(void* L) {
     uintptr_t ci = *(uintptr_t*)((uint8_t*)L + L_CI);
-    Value* function = *(Value**)(ci + 8);
+    Value* function = *(Value**)(ci + 0x10);
     Value* up = (Value*)(function->value + 0x30);
     double number = -1; memcpy(&number, &up->value, sizeof(number));
     int index = (int)number;
     if (up->tag != 3 || index < 0 || index >= 32 || !jobs[index].active) return 0;
     Value* args = vm_base(L);
-    int success = args[0].tag == 1 && (uint32_t)args[0].value != 0;
-    char path[256]; snprintf(path, sizeof(path), OUT_DIR "/%s.cmd.log", jobs[index].token);
+    int success = args[0].tag == TAG_BOOLEAN && (uint32_t)args[0].value != 0;
+    __atomic_store_n(&completion_ready_at, monotonic_ms() + 150, __ATOMIC_RELEASE);
+    char path[256]; snprintf(path, sizeof(path), "%s/%s.cmd.log", OUT_DIR, jobs[index].token);
     jobs[index].active = 0;
     unsigned active = 0;
     for (unsigned i = 0; i < 32; ++i) active += jobs[i].active != 0;
@@ -365,16 +452,30 @@ static int script_done(void* L) {
     }
     return 0;
 }
+static const char call_wrapper_source[] =
+    "local f,a,b,c,d,e,g,h,i=... return pcall(f,a,b,c,d,e,g,h,i)";
+
+static int load_source_chunk(void* L, const char* name, const char* source, size_t* error_at_top) {
+    size_t size = 0;
+    char* bytes = compile_encoded(source, strlen(source), &size);
+    if (!bytes || !size || !bytes[0]) { free(bytes); if (error_at_top) *error_at_top = 0; return 1; }
+    int status = load_chunk(L, name, (uint8_t*)bytes, size, donor_env);
+    free(bytes);
+    if (error_at_top) *error_at_top = status != 0;
+    return status;
+}
+
 static void run_scheduled(void* L, void* ud) {
     struct command_context* ctx = ud;
     set_identity(L, ctx);
-    size_t size = 0;
-    char* bytes = compile_encoded(scheduler_source, strlen(scheduler_source), &size);
-    if (!bytes) { ctx->load_status = 1; return; }
-    ctx->load_status = load_chunk(L, "=decode.scheduler", (uint8_t*)bytes, size, donor_env);
-    free(bytes);
+    /* The wrapper catches scheduler setup errors inside the VM, so a C++
+       Lua exception never unwinds through this host library. */
+    ctx->load_status = load_source_chunk(L, "=basalt.pcall", call_wrapper_source, NULL);
     if (ctx->load_status) return;
-    g_engine.luaD_callint(L, vm_top(L)-1, 1, 0);
+    ctx->load_status = load_source_chunk(L, "=decode.scheduler", scheduler_source, NULL);
+    if (ctx->load_status) return;
+    /* Execute the scheduler factory chunk; it returns the setup function. */
+    g_engine.luaD_callint(L, vm_top(L) - 1, 1, 0);
     ctx->load_status = load_chunk(L, "=decode", ctx->data, ctx->size, donor_env);
     if (ctx->load_status) return;
     double number = ctx->job; Value up = {.tag=3}; memcpy(&up.value, &number, sizeof(number));
@@ -386,65 +487,61 @@ static void run_scheduled(void* L, void* ud) {
     g_engine.lua_pushcclosurek(L, x86_http_request_poll, "decode.httpPoll", 0, NULL);
     g_engine.lua_pushcclosurek(L, x86_readfile, "decode.readfile", 0, NULL);
     g_engine.lua_pushcclosurek(L, x86_writefile, "decode.writefile", 0, NULL);
-    g_engine.luaD_callint(L, vm_top(L)-9, 0, 0);
+    /* Stack: wrapper, scheduler_fn, target, done, identity, compile, httpStart,
+       httpPoll, read, write. Call wrapper with 9 arguments (scheduler + 8). */
+    g_engine.luaD_callint(L, vm_top(L) - 10, 2, 0);
+    uintptr_t after = *(uintptr_t*)((uint8_t*)L + L_TOP);
+    Value* ok_slot = (Value*)(after - 32);
+    Value* result_slot = (Value*)(after - 16);
+    if (ok_slot->tag == TAG_BOOLEAN && (uint32_t)ok_slot->value != 0) {
+        ctx->has_result = 0;
+    } else {
+        ctx->exec_status = 2;
+        describe_error_value(result_slot, ctx->result, sizeof(ctx->result));
+        ctx->has_result = 1;
+        jobs[ctx->job].active = 0;
+    }
 }
+
+static const char direct_wrapper_source[] =
+    "local f=... return pcall(f)";
 
 static void run_direct(void* L, void* ud) {
     struct command_context* ctx = ud;
-    /* Script envs carry the identity/capabilities the engine checks; the env
-       is passed to luau_load as the stack index of the pushed table. */
-    int env_index = 0;
-    if (donor_env) {
-        uintptr_t top = *(uintptr_t*)((uint8_t*)L + L_TOP);
-        uintptr_t base = *(uintptr_t*)((uint8_t*)L + 0x58);
-        Value* slot = (Value*)top;
-        slot->value = donor_env;
-        slot->extra = 0;
-        slot->tag = 7; /* LUA_TTABLE */
-        *(uintptr_t*)((uint8_t*)L + L_TOP) = top + 16;
-        env_index = (int)((top - base) / 16) + 1;
-    }
-    loading_bytecode = ctx->data;
-    ctx->load_status = g_engine.luau_load(L, "=decode", (const char*)ctx->data,
-                                          ctx->size, env_index);
-    loading_bytecode = NULL;
+    ctx->load_status = load_source_chunk(L, "=basalt.pcall", direct_wrapper_source, NULL);
+    if (ctx->load_status) return;
+    ctx->load_status = load_chunk(L, "=decode", ctx->data, ctx->size, donor_env);
     if (ctx->load_status != 0) {
         uintptr_t top = *(uintptr_t*)((uint8_t*)L + L_TOP);
         if (top >= ctx->original_top + 16) {
             Value* error = (Value*)(top - 16);
-            if (error->tag == 6 && error->value) {
-                describe_value(error, ctx->result, sizeof(ctx->result));
+            if (error->tag == TAG_STRING && error->value) {
+                describe_error_value(error, ctx->result, sizeof(ctx->result));
                 ctx->has_result = 1;
             }
         }
+        *(uintptr_t*)((uint8_t*)L + L_TOP) = ctx->original_top;
+        return;
     }
-    if (ctx->load_status == 0) {
-        uintptr_t top = *(uintptr_t*)((uint8_t*)L + L_TOP);
-        Value* loaded = (Value*)(top - 16);
-        uintptr_t proto = 0;
-        if (ctx->token && loaded->tag == 8 && loaded->value && donor_mask_ptr &&
-            probe_read(loaded->value + 0x18, &proto, sizeof(proto)) && proto)
-            *(uintptr_t*)(proto + 0x38) = donor_mask_ptr;
-#if BASALT_DEV_BRIDGE
-        if (ctx->token) {
-            uintptr_t context = 0, mask_ptr = 0;
-            uint64_t thread_caps = 0, proto_caps = 0;
-            probe_read((uintptr_t)L + 0x28, &context, sizeof(context));
-            probe_read(context + 0x50, &thread_caps, sizeof(thread_caps));
-            probe_read(proto + 0x38, &mask_ptr, sizeof(mask_ptr));
-            probe_read(mask_ptr, &proto_caps, sizeof(proto_caps));
-            report("loaded caps: thread=%p mask=0x%" PRIx64
-                   " proto=%p mask_ptr=%p mask=0x%" PRIx64,
-                   (void*)context, thread_caps, (void*)proto,
-                   (void*)mask_ptr, proto_caps);
-        }
-#endif
-        g_engine.luaD_callint(L, (void*)(top - 16), 1, 0);
-        uintptr_t after = *(uintptr_t*)((uint8_t*)L + L_TOP);
-        Value* slot = (Value*)(after - 16);
-        describe_value(slot, ctx->result, sizeof(ctx->result));
-        ctx->has_result = 1;
+    uintptr_t top = *(uintptr_t*)((uint8_t*)L + L_TOP);
+    Value* loaded = (Value*)(top - 16);
+    uintptr_t proto = 0;
+    if (loaded->tag == TAG_FUNCTION && loaded->value &&
+        probe_read(loaded->value + CLOSURE_PROTO, &proto, sizeof(proto)) && proto) {
+        prepare_proto(proto, 0);
     }
+    /* stack: [wrapper, target]; call wrapper(target) with 2 results. */
+    g_engine.luaD_callint(L, vm_top(L) - 2, 2, 0);
+    uintptr_t after = *(uintptr_t*)((uint8_t*)L + L_TOP);
+    Value* ok_slot = (Value*)(after - 32);
+    Value* result_slot = (Value*)(after - 16);
+    if (ok_slot->tag == TAG_BOOLEAN && (uint32_t)ok_slot->value != 0) {
+        describe_value(result_slot, ctx->result, sizeof(ctx->result));
+    } else {
+        ctx->exec_status = 2;
+        describe_error_value(result_slot, ctx->result, sizeof(ctx->result));
+    }
+    ctx->has_result = 1;
     /* The coroutine has not started yet: rebalance the stack so the real
        resume path sees exactly the state it entered with. */
     *(uintptr_t*)((uint8_t*)L + L_TOP) = ctx->original_top;
@@ -453,7 +550,7 @@ static void run_direct(void* L, void* ud) {
 static void begin_context(struct command_context* ctx, void* L) {
     memset(ctx, 0, sizeof(*ctx));
     ctx->original_top = *(uintptr_t*)((uint8_t*)L + L_TOP);
-    ctx->stack_base = *(uintptr_t*)((uint8_t*)L + 0x60);
+    ctx->stack_base = *(uintptr_t*)((uint8_t*)L + L_STACK);
 }
 
 /* Reading our own memory through the kernel reports an error for an unmapped
@@ -470,21 +567,15 @@ static int probe_read(uintptr_t address, void* out, size_t size) {
 static int capture_donor(void* L, void* callee_slot) {
     if (donor_env || !callee_slot) return donor_env != 0;
     Value* func = (Value*)callee_slot;
-    if (func->tag != 8 || !func->value) return 0;
+    if (func->tag != TAG_FUNCTION || !func->value) return 0;
     uint8_t* closure = (uint8_t*)func->value;
     /* 743 parity: the script environment lives at closure +0x10. A C closure
        stores its engine-text function pointer in the union, so require the
        candidate to be heap memory below the engine mapping. */
-    uintptr_t candidate = *(uintptr_t*)(closure + 0x10);
+    uintptr_t candidate = *(uintptr_t*)(closure + CLOSURE_ENV);
     if (!candidate || candidate >= g_engine.base) return 0;
-    uintptr_t proto = *(uintptr_t*)(closure + CLOSURE_ENV);
+    uintptr_t proto = *(uintptr_t*)(closure + CLOSURE_PROTO);
     if (!proto || proto >= g_engine.base) return 0;
-    uintptr_t mask_ptr = 0;
-    uint64_t mask = 0;
-    probe_read(proto + 0x38, &mask_ptr, sizeof(mask_ptr));
-    probe_read(mask_ptr, &mask, sizeof(mask));
-    report("donor proto=%p mask_ptr=%p mask=0x%" PRIx64,
-           (void*)proto, (void*)mask_ptr, mask);
 
     struct command_context ctx;
     begin_context(&ctx, L);
@@ -502,7 +593,7 @@ static int capture_donor(void* L, void* callee_slot) {
                status, ctx.load_status, ctx.result);
         return 0;
     }
-    donor_mask_ptr = mask_ptr;
+    donor_mask_ptr = (uintptr_t)&full_caps_mask;
     donor_global = *(uintptr_t*)((uint8_t*)L + L_GLOBAL);
     report("donor env validated: %p", (void*)donor_env);
     return 1;
@@ -515,7 +606,7 @@ static void process_command(void* L, const char* token) {
     if (token_length < 5 || token_length >= sizeof(stem) + 1) return;
     memcpy(stem, token, token_length - 4);
     stem[token_length - 4] = 0;
-    snprintf(path, sizeof(path), IN_DIR "/%s", token);
+    snprintf(path, sizeof(path), "%s/%s", IN_DIR, token);
     FILE* file = fopen(path, "rb");
     if (!file) return;
     fseek(file, 0, SEEK_END);
@@ -532,14 +623,39 @@ static void process_command(void* L, const char* token) {
     const char* body = (const char*)data;
     size_t size = (size_t)length;
     int mode = 0; // 0 direct, 1 inspect, 2 schedule
+    int source_mode = 0;
     if (length > 9 && memcmp(body, "EXEC_BIN\n", 9) == 0) { body += 9; size -= 9; }
+    else if (length > 9 && memcmp(body, "EXEC_SRC\n", 9) == 0) { body += 9; size -= 9; source_mode = 1; }
     else if (length > 8 && memcmp(body, "INSPECT\n", 8) == 0) mode = 1;
+    else if (length > 13 && memcmp(body, "SCHEDULE_SRC\n", 13) == 0) { mode = 2; source_mode = 1; body += 13; size -= 13; }
     else if (length > 9 && memcmp(body, "SCHEDULE\n", 9) == 0) { mode = 2; body += 9; size -= 9; }
     if (mode == 1) {
         snprintf(log, sizeof(log), "load status=2\nrequest completed status=2\n");
         write_result(stem, log);
         free(data);
         return;
+    }
+
+    char* compiled = NULL;
+    if (source_mode) {
+        size_t compiled_size = 0;
+        compiled = compile_encoded(body, size, &compiled_size);
+        if (!compiled || !compiled_size || !compiled[0]) {
+            char reason[400] = "compile failed";
+            if (compiled && compiled_size > 1) {
+                size_t n = compiled_size - 1;
+                if (n >= sizeof(reason)) n = sizeof(reason) - 1;
+                memcpy(reason, compiled + 1, n);
+                reason[n] = 0;
+            }
+            snprintf(log, sizeof(log), "load status=2\ncompile error: %s\nrequest completed status=2\n", reason);
+            write_result(stem, log);
+            free(compiled);
+            free(data);
+            return;
+        }
+        body = compiled;
+        size = compiled_size;
     }
 
     struct command_context ctx;
@@ -556,31 +672,36 @@ static void process_command(void* L, const char* token) {
         }
         if (ctx.job < 0) {
             write_result(stem, "load status=2\nerror busy\nrequest completed status=2\n");
-            free(data); return;
+            free(compiled); free(data); return;
         }
     }
     ptrdiff_t restore = (ptrdiff_t)(ctx.original_top - ctx.stack_base);
     int status = g_engine.luaD_pcall(L, mode == 2 ? run_scheduled : run_direct, &ctx, restore, 0);
     restore_identity(&ctx);
-    loading_bytecode = NULL;
-    if (mode == 2 && (status || ctx.load_status)) {
-        describe_value(vm_top(L)-1, ctx.result, sizeof(ctx.result));
-        ctx.has_result = 1;
+    if (mode == 2 && (status || ctx.load_status || ctx.exec_status)) {
+        if (!ctx.has_result && vm_top(L) > (Value*)ctx.original_top) {
+            describe_value(vm_top(L)-1, ctx.result, sizeof(ctx.result));
+            ctx.has_result = 1;
+        }
         jobs[ctx.job].active = 0;
     }
+    int effective_status = status ? status : ctx.exec_status;
     if (ctx.load_status != 0) {
         snprintf(log, sizeof(log), "load status=%d\n%s\nrequest completed status=%d\n",
                  ctx.load_status, ctx.has_result ? ctx.result : "load error unavailable",
                  ctx.load_status);
-    } else if (status != 0) {
-        if (ctx.has_result) {
+    } else if (effective_status != 0) {
+        if (ctx.has_result && ctx.exec_status) {
+            snprintf(log, sizeof(log), "load status=0\nprotected execution status=%d\nerror \"%s\"\nrequest completed status=%d\n",
+                     effective_status, ctx.result, effective_status);
+        } else if (ctx.has_result) {
             snprintf(log, sizeof(log), "load status=0\nprotected execution status=%d\n%s\nrequest completed status=%d\n",
-                     status, ctx.result, status);
+                     effective_status, ctx.result, effective_status);
         } else {
         char error_text[256] = "";
         for (unsigned i = 1; i <= 12 && !error_text[0]; ++i) {
             Value* slot = (Value*)(ctx.original_top + (size_t)i * 16);
-            if (slot->tag != 6 || !slot->value) continue;
+            if (slot->tag != TAG_STRING || !slot->value) continue;
             const uint8_t* string = (const uint8_t*)slot->value;
             uint32_t length32;
             memcpy(&length32, string + 0x14, sizeof(length32));
@@ -590,10 +711,10 @@ static void process_command(void* L, const char* token) {
         }
         if (error_text[0])
             snprintf(log, sizeof(log), "load status=0\nprotected execution status=%d\nerror \"%s\"\nrequest completed status=%d\n",
-                     status, error_text, status);
+                     effective_status, error_text, effective_status);
         else
             snprintf(log, sizeof(log), "load status=0\nprotected execution status=%d\nrequest completed status=%d\n",
-                      status, status);
+                      effective_status, effective_status);
         }
     } else if (mode == 2) {
         snprintf(log, sizeof(log), "load status=0\nscript scheduled\nrequest completed status=0\n");
@@ -602,7 +723,8 @@ static void process_command(void* L, const char* token) {
                  ctx.has_result ? ctx.result : "result none");
     }
     write_result(stem, log);
-    *(uintptr_t*)((uint8_t*)L + L_TOP) = *(uintptr_t*)((uint8_t*)L + 0x60) + restore;
+    *(uintptr_t*)((uint8_t*)L + L_TOP) = *(uintptr_t*)((uint8_t*)L + L_STACK) + restore;
+    free(compiled);
     free(data);
     report("command %s done: status=%d", token, status);
 }
@@ -620,7 +742,7 @@ static void bootstrap_autoexec(void* L) {
             (strcmp(entry->d_name + length - 4, ".lua") != 0 &&
              strcmp(entry->d_name + length - 5, ".luau") != 0)) continue;
         char path[320];
-        snprintf(path, sizeof(path), AUTOEXEC "/%s", entry->d_name);
+        snprintf(path, sizeof(path), "%s/%s", AUTOEXEC, entry->d_name);
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0) continue;
         struct stat info;
@@ -661,14 +783,13 @@ static void bootstrap_autoexec(void* L) {
         ptrdiff_t restore = (ptrdiff_t)(ctx.original_top - ctx.stack_base);
         int status = g_engine.luaD_pcall(L, run_scheduled, &ctx, restore, 0);
         restore_identity(&ctx);
-        loading_bytecode = NULL;
-        *(uintptr_t*)((uint8_t*)L + L_TOP) = *(uintptr_t*)((uint8_t*)L + 0x60) + restore;
+        *(uintptr_t*)((uint8_t*)L + L_TOP) = *(uintptr_t*)((uint8_t*)L + L_STACK) + restore;
         free(bytecode);
         if (status || ctx.load_status) {
             jobs[job].active = 0;
             FILE* log_file;
             char result_path[256];
-            snprintf(result_path, sizeof(result_path), OUT_DIR "/%s.cmd.log", token);
+            snprintf(result_path, sizeof(result_path), "%s/%s.cmd.log", OUT_DIR, token);
             log_file = fopen(result_path, "a");
             if (log_file) { fprintf(log_file, "autoexec load failed: protected=%d load=%d\nscript completed status=2\n", status, ctx.load_status); fclose(log_file); }
         }
@@ -677,6 +798,7 @@ static void bootstrap_autoexec(void* L) {
 }
 
 static void scan_channel(void* L, void* callee_slot) {
+    if (monotonic_ms() < __atomic_load_n(&completion_ready_at, __ATOMIC_ACQUIRE)) return;
     /* Joining another game keeps the process but tears down the old DataModel
        and its VM. Recapture the donor and run autoexec once in the new VM. */
     if (donor_env && *(uintptr_t*)((uint8_t*)L + L_GLOBAL) != donor_global) {
@@ -685,10 +807,24 @@ static void scan_channel(void* L, void* callee_slot) {
         donor_mask_ptr = 0;
         donor_global = 0;
         autoexec_bootstrapped = 0;
+        ready_written = 0;
+        ready_at = monotonic_ms() + 1000;
+        char ready_path[600];
+        snprintf(ready_path, sizeof(ready_path), "%s/ready", OUT_DIR);
+        unlink(ready_path);
         memset(jobs, 0, sizeof(jobs));
         report("VM changed: donor reset for recapture");
     }
     if (!donor_env && callee_slot) capture_donor(L, callee_slot);
+    if (!donor_env) return;
+    if (!ready_written) {
+        if (monotonic_ms() < ready_at) return;
+        char ready_path[600];
+        snprintf(ready_path, sizeof(ready_path), "%s/ready", OUT_DIR);
+        FILE* ready = fopen(ready_path, "w");
+        if (ready) { fputs("ready\n", ready); fclose(ready); }
+        ready_written = 1;
+    }
     DIR* dir = opendir(IN_DIR);
     if (!dir) return;
     struct dirent* entry;
@@ -711,24 +847,13 @@ static void scan_channel(void* L, void* callee_slot) {
 
 static unsigned call_count;
 
-static int x86_bytecode_gate(void* L, const char* name, const char* bytes,
-                             size_t size, int env) {
-    int status = original_bytecode_gate(L, name, bytes, size, env);
-    if ((const uint8_t*)bytes == loading_bytecode) {
-        report("bytecode gate: length=%zu result=%d prefix=%02x %02x", size,
-               status, (unsigned char)bytes[0], (unsigned char)bytes[1]);
-        if (status == 1 && size >= 0x118) return 0;
-    }
-    return status;
-}
-
 /* luaD_callint entry: fires mid-execution, where the calling thread's
    capabilities (script identity, UI capability) are live. This is where
    privileged commands actually succeed. */
 void x86_callint_detour(void* L, void* func) {
     if (!channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
     ++call_count;
-    if (call_count < 4096 || (call_count & 2047) != 0) return;
+    if (call_count < 1024 || (call_count & 1023) != 0) return;
     __atomic_store_n(&dispatching, 1, __ATOMIC_RELEASE);
     scan_channel(L, func);
     __atomic_store_n(&dispatching, 0, __ATOMIC_RELEASE);
@@ -738,7 +863,7 @@ void x86_hook_detour(void* L, void* from) {
     (void)from;
     if (!channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
     ++resume_count;
-    if (resume_count < 256 || (resume_count & 31) != 0) return;
+    if (resume_count < 256 || (resume_count & 63) != 0) return;
     if (!donor_env) return; /* the callint path captures and validates the env */
     __atomic_store_n(&dispatching, 1, __ATOMIC_RELEASE);
     scan_channel(L, NULL);
@@ -746,12 +871,21 @@ void x86_hook_detour(void* L, void* from) {
 }
 
 int x86_executor_start(void) {
+    init_paths();
     mkdir(CHANNEL, 0777);
     mkdir(IN_DIR, 0777);
     mkdir(OUT_DIR, 0777);
     mkdir(WORKSPACE, 0777);
     mkdir(AUTOEXEC, 0777);
     unlink(LOG_PATH);
+    {
+        char ready_path[600];
+        snprintf(ready_path, sizeof(ready_path), "%s/ready", OUT_DIR);
+        unlink(ready_path);
+    }
+    ready_at = monotonic_ms() + READY_WARMUP_MS;
+    ready_written = 0;
+    engine_patch_signature_check();
     FILE* session = fopen(SESSION, "w");
     if (session) {
         fprintf(session, "pid=%d\nprotocol=3\nloader=engine-native\nschedule=1\nvm=game\n", getpid());
@@ -766,9 +900,6 @@ int x86_executor_start(void) {
     /* luaD_callint: prologue ends mid-instruction at 16; steal 14 bytes. */
     if (hook_x86_inline((uint64_t)g_engine.luaD_callint, (void*)x86_callint_detour, 14) != HOOK_OK)
         report("x86 callint hook failed (resume path only)");
-    if (hook_x86_replace(g_engine.base + 0x026EB9CE, (void*)x86_bytecode_gate, 15,
-                         (void**)&original_bytecode_gate) != HOOK_OK)
-        report("x86 bytecode gate hook failed");
     channel_ready = 1;
     report("x86 dispatch hook ready: engine=0x%llx resume=0x%llx",
            (unsigned long long)g_engine.base, (unsigned long long)g_engine.resume_entry);

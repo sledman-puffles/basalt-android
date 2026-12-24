@@ -7,7 +7,9 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
+#ifndef BASALT_LINUX
 #include <android/log.h>
+#endif
 
 #if defined(__x86_64__)
 

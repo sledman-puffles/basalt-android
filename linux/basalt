@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""Basalt Linux client for Nightcap (Mocktail) and Sober.
+
+Runs the preload executor inside the Flatpak sandbox and talks to it through
+the shared channel directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+NATIVE = ROOT / "native"
+DEFAULT_PLACE_URI = "roblox://experiences/start?placeId=4483381587"
+
+BACKENDS = {
+    "nightcap": {
+        "app": "io.github.CoderDayton.nightcap",
+        "binary": "/app/bin/mocktail",
+        "label": "Nightcap (Mocktail)",
+    },
+    "sober": {
+        "app": "org.vinegarhq.Sober",
+        "binary": "/app/bin/sober",
+        "label": "Sober",
+    },
+}
+
+LOAD = re.compile(r"^load status=(\d+)\b", re.MULTILINE)
+COMPLETE = re.compile(r"^request completed status=(\d+)$", re.MULTILINE)
+SCRIPT_COMPLETE = re.compile(r"^script completed status=(\d+)$", re.MULTILINE)
+
+
+def data_dir(backend: str) -> Path:
+    app = BACKENDS[backend]["app"]
+    return Path.home() / ".var" / "app" / app / "data" / "basalt"
+
+
+def channel_dirs(backend: str) -> tuple[Path, Path, Path]:
+    root = data_dir(backend)
+    return root / "channel" / "in", root / "channel" / "out", root / "workspace"
+
+
+def backend_library() -> Path:
+    override = os.environ.get("BASALT_LINUX_LIB")
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_file():
+            raise RuntimeError(f"BASALT_LINUX_LIB does not exist: {path}")
+        return path
+    release = NATIVE / "libbasalt-linux-x86_64.so"
+    development = NATIVE / "libbasalt-linux-x86_64-dev.so"
+    if release.is_file():
+        return release
+    if development.is_file():
+        return development
+    raise RuntimeError(
+        "Linux library not found. Build it with:\n"
+        "  make -C native PLATFORM=linux MODE=development -j4"
+    )
+
+
+def flatpak_installed(app: str) -> bool:
+    try:
+        result = subprocess.run(
+            ["flatpak", "info", app],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def read_cmdline(pid: str) -> list[str]:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+
+def engine_pids() -> list[int]:
+    """Return processes that have the preload library mapped and are not only
+    the Nightcap failure dialog."""
+    pids: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        cmdline = read_cmdline(entry.name)
+        if not cmdline or any("mocktail_failure_dialog" in part for part in cmdline):
+            continue
+        try:
+            maps = (entry / "maps").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "libbasalt" in maps and "libbasalt-linux" in maps:
+            pids.append(pid)
+    return pids
+
+
+def backend_pids(app: str, binary: str) -> list[int]:
+    pids: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        cmdline = read_cmdline(entry.name)
+        if not cmdline:
+            continue
+        joined = " ".join(cmdline)
+        if binary in joined:
+            pids.append(pid)
+            continue
+        if app in joined and (
+            "bwrap" in joined or "flatpak" in joined or "xdg-dbus-proxy" in joined
+        ):
+            pids.append(pid)
+    return pids
+
+
+def read_session(backend: str) -> dict[str, str]:
+    session = data_dir(backend) / "channel" / "out" / "session.txt"
+    try:
+        text = session.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def remove_pending_commands(backend: str) -> None:
+    in_dir, _, _ = channel_dirs(backend)
+    if not in_dir.is_dir():
+        return
+    for path in in_dir.iterdir():
+        if path.name.endswith(".cmd") or path.name.startswith("."):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def completion_status(log: str, scheduled: bool) -> int | None:
+    requests = COMPLETE.findall(log)
+    if requests and int(requests[-1]) != 0:
+        return int(requests[-1])
+    if scheduled:
+        scripts = SCRIPT_COMPLETE.findall(log)
+        return int(scripts[-1]) if scripts else None
+    return int(requests[-1]) if requests else None
+
+
+def launch(backend: str, uri: str, wait: float) -> int:
+    info = BACKENDS[backend]
+    app = info["app"]
+    if not shutil.which("flatpak"):
+        raise RuntimeError("flatpak is not installed or not in PATH")
+    if not flatpak_installed(app):
+        raise RuntimeError(f"{info['label']} is not installed as Flatpak app {app}")
+
+    root = data_dir(backend)
+    in_dir, out_dir, workspace = channel_dirs(backend)
+    autoexec = workspace / "autoexec"
+    for folder in (root, in_dir, out_dir, workspace, autoexec):
+        folder.mkdir(parents=True, exist_ok=True)
+    remove_pending_commands(backend)
+
+    session_path = out_dir / "session.txt"
+    ready_path = out_dir / "ready"
+    for stale in (session_path, ready_path):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+    source = backend_library()
+    sandbox_lib = root / "libbasalt-linux-x86_64.so"
+    shutil.copy2(source, sandbox_lib)
+    sandbox_data = str(root.resolve())
+    sandbox_log = str((root / "log.txt").resolve())
+
+    inner = (
+        "rm -f /etc/ld.so.preload; "
+        f"printf '%s\\n' {shlex.quote(str(sandbox_lib))} > /etc/ld.so.preload; "
+        f"export BASALT_DATA_DIR={shlex.quote(sandbox_data)}; "
+        f"export BASALT_LOG_FILE={shlex.quote(sandbox_log)}; "
+    )
+    if backend == "nightcap":
+        inner += f"exec {shlex.quote(info['binary'])} --launch-uri {shlex.quote(uri)}"
+    else:
+        inner += f"exec {shlex.quote(info['binary'])} -- {shlex.quote(uri)}"
+
+    command = ["flatpak", "run", "--command=sh", app, "-c", inner]
+    launcher_log = root / "launcher.log"
+    log_file = launcher_log.open("wb")
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    log_file.close()
+    try:
+        (root / "launcher.pid").write_text(f"{process.pid}\n{backend}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+    print(f"Starting {info['label']}...")
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if session_path.is_file():
+            session = read_session(backend)
+            if session.get("protocol"):
+                print(
+                    f"{info['label']} engine started "
+                    f"(protocol={session.get('protocol')}, schedule={session.get('schedule', '?')})"
+                )
+                print(f"Data directory: {root}")
+                print(f"Workspace: {workspace}")
+                return 0
+        if process.poll() is not None:
+            print(f"{info['label']} exited before the engine became ready.", file=sys.stderr)
+            tail = launcher_log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+            for line in tail:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        time.sleep(0.1)
+
+    print(
+        f"{info['label']} started, but the engine is not ready after {wait:g}s.\n"
+        f"Check the log files under {root}.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def wait_until_ready(backend: str, timeout: float) -> None:
+    out_dir = channel_dirs(backend)[1]
+    ready_path = out_dir / "ready"
+    deadline = time.monotonic() + min(timeout, 8.0)
+    while time.monotonic() < deadline:
+        if ready_path.is_file():
+            return
+        if not engine_pids():
+            raise RuntimeError("The client stopped before the script environment was ready")
+        time.sleep(0.1)
+    raise RuntimeError(
+        "No script environment is ready yet. Wait for the login screen (Nightcap) "
+        "or log in and join a game (Sober), then try again."
+    )
+
+
+def send_command(backend: str, source: str, direct: bool, timeout: float, verbose: bool) -> int:
+    deadline = time.monotonic() + timeout
+    in_dir, out_dir, _ = channel_dirs(backend)
+    if not (out_dir / "session.txt").is_file() and not engine_pids():
+        raise RuntimeError("No Basalt session found. Start the client with: basalt launch")
+    if not (in_dir.is_dir() and out_dir.is_dir()):
+        raise RuntimeError("No Basalt channel directory. Start the client with: basalt launch")
+    if not engine_pids():
+        raise RuntimeError("No running Basalt client process was found. Run: basalt launch")
+    wait_until_ready(backend, timeout)
+
+    token = uuid.uuid4().hex
+    header = "EXEC_SRC\n" if direct else "SCHEDULE_SRC\n"
+    staging = in_dir / f".{token}.cmd"
+    ready = in_dir / f"{token}.cmd"
+    staging.write_text(header + source, encoding="utf-8")
+    os.replace(staging, ready)
+
+    log_path = out_dir / f"{token}.cmd.log"
+    scheduled = not direct
+    status: int | None = None
+    text = ""
+    result_deadline = max(deadline, time.monotonic() + 1.0)
+    while time.monotonic() < result_deadline:
+        if log_path.is_file():
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            status = completion_status(text, scheduled)
+            if status is not None:
+                break
+        if not engine_pids():
+            raise RuntimeError("The client stopped before the request completed")
+        time.sleep(0.05)
+
+    if status is None:
+        try:
+            ready.unlink()
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"Request {token} did not complete within {timeout:g}s. "
+            f"Log: {log_path}"
+        )
+
+    if verbose:
+        print(text.strip())
+    else:
+        skipped = {
+            "load status=0",
+            "script scheduled",
+            "protected execution status=0",
+            "request completed status=0",
+            "script completed status=0",
+        }
+        shown = []
+        for line in text.splitlines():
+            if not line.strip() or line in skipped:
+                continue
+            if line.startswith("executor active jobs=") or line.startswith("script completed status=0"):
+                continue
+            shown.append(line)
+        print("\n".join(shown) if shown else f"completed status={status}")
+    return 0 if status == 0 else 1
+
+
+def read_source(args: argparse.Namespace) -> str:
+    if args.eval is not None:
+        return args.eval
+    if args.file is not None:
+        path = Path(args.file).expanduser()
+        if not path.is_file():
+            raise RuntimeError(f"source file does not exist: {path}")
+        return path.read_text(encoding="utf-8")
+    if not sys.stdin.isatty():
+        return sys.stdin.read()
+    raise RuntimeError("Pass a Luau file, --eval CODE, or pipe source on stdin")
+
+
+def repl(backend: str, timeout: float, verbose: bool) -> int:
+    print("Basalt Lua REPL (scheduled mode). Type .help for commands.")
+    while True:
+        try:
+            line = input("basalt> ")
+        except EOFError:
+            print()
+            return 0
+        except KeyboardInterrupt:
+            print()
+            continue
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped in (".exit", ".quit"):
+            return 0
+        if stripped == ".help":
+            print(".exit  leave the REPL")
+            print(".clear clear the screen")
+            continue
+        if stripped == ".clear":
+            print("\033[2J\033[H", end="")
+            continue
+        try:
+            code = send_command(backend, line + "\n", False, timeout, verbose)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            code = 1
+        if code != 0:
+            pass
+
+
+def status(backend: str | None) -> int:
+    names = [backend] if backend else list(BACKENDS)
+    for name in names:
+        info = BACKENDS[name]
+        root = data_dir(name)
+        in_dir, out_dir, workspace = channel_dirs(name)
+        session = read_session(name)
+        pids = engine_pids()
+        pending = 0
+        if in_dir.is_dir():
+            pending = sum(1 for p in in_dir.iterdir() if p.name.endswith(".cmd") and not p.name.startswith("."))
+        print(f"{info['label']} ({name})")
+        print(f"  Flatpak app: {'installed' if flatpak_installed(info['app']) else 'not installed'}")
+        print(f"  Data directory: {root}")
+        print(f"  Session: {'yes' if session else 'no'}")
+        if session:
+            for key in ("pid", "protocol", "loader", "schedule", "vm"):
+                if key in session:
+                    print(f"    {key}: {session[key]}")
+        print(f"  Engine process: {'yes' if pids else 'no'}")
+        print(f"  Script environment: {'ready' if (out_dir / 'ready').is_file() else 'not ready'}")
+        print(f"  Pending commands: {pending}")
+        print(f"  Workspace: {workspace}")
+    return 0
+
+
+def show_log(backend: str, lines: int, follow: bool) -> int:
+    _, out_dir, _ = channel_dirs(backend)
+    log_path = out_dir / "log.txt"
+    if not log_path.exists():
+        alt = data_dir(backend) / "log.txt"
+        if alt.exists():
+            log_path = alt
+        else:
+            print(f"No log file yet: {log_path}", file=sys.stderr)
+            return 1
+    try:
+        if not follow:
+            content = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for line in content[-lines:]:
+                print(line)
+            return 0
+        print(f"Following {log_path} (Ctrl-C to stop)")
+        with log_path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                print(line, end="")
+            while True:
+                line = stream.readline()
+                if line:
+                    print(line, end="")
+                    sys.stdout.flush()
+                else:
+                    time.sleep(0.2)
+    except KeyboardInterrupt:
+        return 0
+
+
+def stop(backend: str | None) -> int:
+    names = [backend] if backend else list(BACKENDS)
+    targets: list[int] = []
+    for name in names:
+        info = BACKENDS[name]
+        targets.extend(backend_pids(info["app"], info["binary"]))
+    targets.extend(engine_pids())
+    targets = sorted(set(targets))
+    if not targets:
+        print("No Basalt client processes are running.")
+        return 0
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        alive = [pid for pid in targets if Path(f"/proc/{pid}").exists()]
+        if not alive:
+            break
+        time.sleep(0.1)
+    for pid in targets:
+        if Path(f"/proc/{pid}").exists():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    for name in names:
+        for filename in ("session.txt", "ready"):
+            try:
+                (data_dir(name) / "channel" / "out" / filename).unlink()
+            except OSError:
+                pass
+    print(f"Stopped {len(targets)} process(es): {' '.join(map(str, targets))}")
+    return 0
+
+
+def workspace_command(backend: str, files: list[str]) -> int:
+    _, _, workspace = channel_dirs(backend)
+    autoexec = workspace / "autoexec"
+    autoexec.mkdir(parents=True, exist_ok=True)
+    if not files:
+        print(f"Workspace: {workspace}")
+        print(f"Autoexec: {autoexec}")
+        for path in sorted(autoexec.iterdir()):
+            if path.is_file():
+                print(f"  autoexec/{path.name}")
+        return 0
+    for item in files:
+        source = Path(item).expanduser()
+        if not source.is_file():
+            print(f"skip missing file: {source}", file=sys.stderr)
+            continue
+        destination = autoexec / source.name
+        shutil.copy2(source, destination)
+        print(f"Copied {source.name} to {destination}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="basalt",
+        description="Basalt Linux client for Nightcap (Mocktail) and Sober.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    launch_parser = subparsers.add_parser("launch", help="start a Roblox client with the executor")
+    launch_parser.add_argument(
+        "--backend",
+        choices=sorted(BACKENDS),
+        default="nightcap",
+        help="Flatpak client to start (default: nightcap)",
+    )
+    place_group = launch_parser.add_mutually_exclusive_group()
+    place_group.add_argument("--place", default=None, help="Roblox place ID to join")
+    place_group.add_argument("--uri", default=None, help="custom Roblox launch URI")
+    launch_parser.add_argument("--wait", type=float, default=30, help="seconds to wait for engine startup")
+
+    exec_parser = subparsers.add_parser("exec", help="run a Luau script")
+    exec_parser.add_argument("file", nargs="?", help="Luau source file")
+    exec_parser.add_argument("-e", "--eval", help="Luau source text")
+    exec_parser.add_argument("--direct", action="store_true", help="use synchronous direct mode")
+    exec_parser.add_argument("--timeout", type=float, default=30, help="seconds to wait for the result")
+    exec_parser.add_argument("--verbose", action="store_true", help="print the raw result log")
+    exec_parser.add_argument("--backend", choices=sorted(BACKENDS), default="nightcap")
+
+    repl_parser = subparsers.add_parser("repl", help="interactive Luau REPL")
+    repl_parser.add_argument("--timeout", type=float, default=30)
+    repl_parser.add_argument("--verbose", action="store_true")
+    repl_parser.add_argument("--backend", choices=sorted(BACKENDS), default="nightcap")
+
+    status_parser = subparsers.add_parser("status", help="show session and process state")
+    status_parser.add_argument("--backend", choices=sorted(BACKENDS), default=None)
+
+    log_parser = subparsers.add_parser("log", help="show the engine log")
+    log_parser.add_argument("--lines", type=int, default=50)
+    log_parser.add_argument("-f", "--follow", action="store_true")
+    log_parser.add_argument("--backend", choices=sorted(BACKENDS), default="nightcap")
+
+    stop_parser = subparsers.add_parser("stop", help="stop the client processes")
+    stop_parser.add_argument("--backend", choices=sorted(BACKENDS), default=None)
+
+    workspace_parser = subparsers.add_parser("workspace", help="show or add autoexec files")
+    workspace_parser.add_argument("files", nargs="*", help="Luau files to copy to workspace/autoexec")
+    workspace_parser.add_argument("--backend", choices=sorted(BACKENDS), default="nightcap")
+
+    args = parser.parse_args()
+
+    if args.command == "launch":
+        uri = args.uri or (
+            f"roblox://experiences/start?placeId={args.place}" if args.place else DEFAULT_PLACE_URI
+        )
+        if args.place is not None and not args.place.isdigit():
+            parser.error("--place must be a numeric place ID")
+        if not uri:
+            parser.error("--uri must not be empty")
+        return launch(args.backend, uri, args.wait)
+    if args.command == "exec":
+        if args.eval is not None and args.file is not None:
+            parser.error("Pass either a file or --eval, not both")
+        source = read_source(args)
+        return send_command(args.backend, source, args.direct, args.timeout, args.verbose)
+    if args.command == "repl":
+        return repl(args.backend, args.timeout, args.verbose)
+    if args.command == "status":
+        return status(args.backend)
+    if args.command == "log":
+        return show_log(args.backend, args.lines, args.follow)
+    if args.command == "stop":
+        return stop(args.backend)
+    if args.command == "workspace":
+        return workspace_command(args.backend, args.files)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"basalt: {exc}", file=sys.stderr)
+        sys.exit(1)

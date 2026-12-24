@@ -1,6 +1,28 @@
-# Building Basalt Android
+# Building Basalt
 
-## Native build (ARM64 Roblox 2.744.1081)
+## Linux x86_64 build (Roblox 2.750.2046)
+
+You need Linux x86_64, Git, Python 3, CMake, and a host C/C++ toolchain. No
+Android NDK is needed.
+
+```sh
+git submodule update --init --recursive
+make -C native PLATFORM=linux MODE=development -j4
+```
+
+The output is `native/libbasalt-linux-x86_64-dev.so`. Use `MODE=release` for
+`native/libbasalt-linux-x86_64.so`. Start the Roblox client and run Lua with
+the custom client in `linux/basalt`:
+
+```sh
+./linux/basalt launch
+./linux/basalt exec -e 'return 1 + 1'
+```
+
+See `linux/README.md` for all commands and data paths. The library is loaded
+through `/etc/ld.so.preload` inside the Flatpak sandbox only.
+
+## Native Android build (ARM64 Roblox 2.744.1081)
 
 This is the part you can build directly from a source checkout. You need
 Linux x86_64, Git, Python 3, CMake, a host C/C++ toolchain, and Android NDK
