@@ -861,7 +861,13 @@ void x86_callint_detour(void* L, void* func) {
     if (!channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
     ++call_count;
     unsigned mask = internal_mode ? 63u : 1023u;
-    if (call_count < mask + 1 || (call_count & mask) != 0) return;
+    if (call_count != 1) {
+        if (!donor_env) {
+            if ((call_count & 15u) != 0) return;
+        } else if ((call_count & mask) != 0) {
+            return;
+        }
+    }
     __atomic_store_n(&dispatching, 1, __ATOMIC_RELEASE);
     scan_channel(L, func);
     __atomic_store_n(&dispatching, 0, __ATOMIC_RELEASE);

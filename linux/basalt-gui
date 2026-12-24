@@ -169,12 +169,14 @@ class BasaltWindow:
     def mode_changed(self) -> None:
         if self.mode.get() == "internal":
             self.mode_info.set(
-                "Internal: limited script support. One hook only, no scheduler, autoexec, or file APIs. "
+                "Internal: limited script support. Preloaded at launch. One hook only, "
+                "no scheduler, autoexec, or file APIs. No sudo needed. "
                 "Smaller footprint, but it is not a guarantee against detection."
             )
         else:
             self.mode_info.set(
-                "External: full script support. Uses both hooks, scheduler, autoexec, and file APIs. "
+                "External: full script support. Launches Roblox without preload, then injects "
+                "from outside with ptrace. Falls back to sudo/pkexec if permission is denied. "
                 "Higher detection surface."
             )
         if self.running:

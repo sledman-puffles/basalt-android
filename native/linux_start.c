@@ -20,8 +20,10 @@ static int library_present(void)
 static void* watcher(void* ignored)
 {
     (void)ignored;
+    LOGI("Linux watcher thread started");
     int attempts = 0;
     while (!library_present()) usleep(2000);
+    LOGI("libroblox.so detected; initializing engine");
     for (;;) {
         if (engine_init() == 0) break;
         if (++attempts > 5000) {
@@ -38,7 +40,8 @@ static void* watcher(void* ignored)
 __attribute__((constructor(101)))
 static void basalt_linux_preload(void)
 {
+    LOGI("Linux preload constructor called");
     pthread_t thread;
     if (pthread_create(&thread, NULL, watcher, NULL) == 0) pthread_detach(thread);
-    else watcher(NULL);
+    else { LOGI("pthread_create failed; running watcher inline"); watcher(NULL); }
 }

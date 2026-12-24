@@ -2,8 +2,9 @@
 
 `linux/basalt` is the Linux x86_64 client for Basalt. It has a command-line
 interface and an external desktop window (`basalt gui`). It starts a Roblox
-Android-translation client in Flatpak with the preload library and talks to it
-through the shared channel directory.
+Android-translation client in Flatpak and talks to the Basalt library inside it
+through the shared channel directory. External mode injects the library from
+outside with ptrace under sudo/pkexec. Internal mode uses the sandbox preload path.
 
 ## Requirements
 
@@ -54,8 +55,8 @@ again with the other mode; `launch` stops the old client first.
 
 | Mode | Support | Footprint |
 | --- | --- | --- |
-| `external` | Full support: scheduled scripts, `task`, `loadstring`, `readfile`, `writefile`, `identifyexecutor`, HTTP helper, autoexec, and direct mode. | Two inline hooks and the scheduler env. Higher detection surface. |
-| `internal` | Limited support: direct scripts only. No scheduler, autoexec, workspace APIs, `loadstring`, or `identifyexecutor`. | One inline hook only and no scheduler env. Smaller footprint. |
+| `external` | Full support: scheduled scripts, `task`, `loadstring`, `readfile`, `writefile`, `identifyexecutor`, HTTP helper, autoexec, and direct mode. | Launches Roblox without preload, then injects from outside with `ptrace`. Tries direct ptrace first and falls back to `sudo`/`pkexec` if permission is denied. Two inline hooks and the scheduler env. Higher detection surface. |
+| `internal` | Limited support: direct scripts only. No scheduler, autoexec, workspace APIs, `loadstring`, or `identifyexecutor`. | Preloaded at launch through `/etc/ld.so.preload` inside the sandbox. One inline hook only and no scheduler env. No sudo needed. Smaller footprint. |
 
 The internal mode has a smaller footprint, but it is not a guarantee against
 detection or anti-tamper. Scripts that need scheduled mode fail with an error
@@ -98,8 +99,17 @@ Inside that directory:
 
 ## Notes
 
-- The library is injected by writing `/etc/ld.so.preload` inside the Flatpak
-  sandbox only. The host `/etc/ld.so.preload` is not changed.
+- Internal mode loads the library by writing `/etc/ld.so.preload` inside the
+  Flatpak sandbox only. The host `/etc/ld.so.preload` is not changed.
+- External mode does not use `/etc/ld.so.preload`. It starts Roblox normally,
+  finds the engine PID, and uses a small `ptrace` injector to call `dlopen`
+  inside the process with the library path. It tries direct ptrace first. If
+  permission is denied, it reruns only the injection helper with `sudo` (or
+  `pkexec` when there is no terminal). The desktop window stays a normal user
+  process. Run `basalt launch` in a terminal if `pkexec` cannot show a password
+  prompt.
+- External mode still runs the executor inside the Roblox VM. Lua cannot run
+  fully outside the process because the VM lives inside Roblox.
 - Scheduled mode is the default. It supports `task`, `loadstring`, `readfile`,
   `writefile`, and `identifyexecutor`.
 - Nightcap command execution was tested on the unauthenticated login screen.

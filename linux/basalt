@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Basalt Linux client for Nightcap (Mocktail) and Sober.
 
-Runs the preload executor inside the Flatpak sandbox and talks to it through
-the shared channel directory.
+Runs the executor inside the Flatpak sandbox and talks to it through the
+shared channel directory. External mode injects the library from outside with ptrace (sudo/pkexec
+only when permission is denied). Internal mode uses the sandbox preload path.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -149,14 +152,484 @@ def backend_pids(app: str, binary: str) -> list[int]:
         if not cmdline:
             continue
         joined = " ".join(cmdline)
-        if binary in joined:
+        try:
+            exe = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            exe = ""
+        if cmdline[0] == binary or exe == binary:
             pids.append(pid)
             continue
-        if app in joined and (
-            "bwrap" in joined or "flatpak" in joined or "xdg-dbus-proxy" in joined
-        ):
+        program = os.path.basename(cmdline[0])
+        if program == "bwrap" and (binary in joined or app in joined):
+            pids.append(pid)
+            continue
+        if program in ("flatpak", "xdg-dbus-proxy") and app in joined:
+            pids.append(pid)
+            continue
+        if "mocktail" in binary and cmdline[0].endswith("/mocktail_failure_dialog"):
             pids.append(pid)
     return pids
+
+
+def find_engine_pid(backend: str) -> int | None:
+    """Find the Roblox engine process for one backend after launch."""
+    info = BACKENDS[backend]
+    app = info["app"]
+    binary = info["binary"]
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        cmdline = read_cmdline(entry.name)
+        if not cmdline or any("mocktail_failure_dialog" in part for part in cmdline):
+            continue
+        joined = " ".join(cmdline)
+        try:
+            cgroup = (entry / "cgroup").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            cgroup = ""
+        try:
+            maps = (entry / "maps").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        in_app = app in cgroup or binary in joined
+        if not in_app:
+            continue
+        if backend == "nightcap":
+            if "libroblox" in maps and binary in joined:
+                return pid
+        else:
+            for line in maps.splitlines():
+                parts = line.split()
+                if len(parts) < 6:
+                    continue
+                if not parts[-1].startswith("/memfd:"):
+                    continue
+                if parts[2] != "00000000" or "x" not in parts[1]:
+                    continue
+                try:
+                    start, end = (int(v, 16) for v in parts[0].split("-"))
+                except ValueError:
+                    continue
+                if end - start >= 0x3000000:
+                    return pid
+    return None
+
+
+def elf_dlopen_offset(data: bytes) -> int | None:
+    """Return the symbol value for dlopen from ELF64 .dynsym, or None."""
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
+        return None
+    endian = "<" if data[5] == 1 else ">"
+    try:
+        e_shoff = struct.unpack_from(endian + "Q", data, 0x28)[0]
+        e_shentsize = struct.unpack_from(endian + "H", data, 0x3a)[0]
+        e_shnum = struct.unpack_from(endian + "H", data, 0x3c)[0]
+        sections = []
+        for i in range(e_shnum):
+            off = e_shoff + i * e_shentsize
+            if off + 64 > len(data):
+                break
+            sections.append({
+                "type": struct.unpack_from(endian + "I", data, off + 4)[0],
+                "offset": struct.unpack_from(endian + "Q", data, off + 0x18)[0],
+                "size": struct.unpack_from(endian + "Q", data, off + 0x20)[0],
+                "link": struct.unpack_from(endian + "I", data, off + 0x28)[0],
+                "entsize": struct.unpack_from(endian + "Q", data, off + 0x38)[0],
+            })
+        for section in sections:
+            if section["type"] != 11:  # SHT_DYNSYM
+                continue
+            link = section["link"]
+            if link >= len(sections):
+                continue
+            strtab = sections[link]
+            strings = data[strtab["offset"]:strtab["offset"] + strtab["size"]]
+            entsize = section["entsize"] or 24
+            count = section["size"] // entsize
+            for i in range(count):
+                off = section["offset"] + i * entsize
+                if off + 24 > len(data):
+                    break
+                name_off = struct.unpack_from(endian + "I", data, off)[0]
+                value = struct.unpack_from(endian + "Q", data, off + 8)[0]
+                if name_off >= len(strings):
+                    continue
+                end = strings.find(b"\0", name_off)
+                name = strings[name_off:end if end >= 0 else None].decode("utf-8", "replace")
+                if name in ("dlopen", "__libc_dlopen_mode"):
+                    return value
+    except struct.error:
+        return None
+    return None
+
+
+def resolve_dlopen(pid: int) -> int | None:
+    """Find dlopen in the target process from its own libc image."""
+    try:
+        maps = Path(f"/proc/{pid}/maps").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    bases: dict[str, int] = {}
+    for line in maps.splitlines():
+        parts = line.split()
+        if len(parts) < 6 or not parts[-1].startswith("/"):
+            continue
+        path = parts[-1]
+        try:
+            start = int(parts[0].split("-")[0], 16)
+            offset = int(parts[2], 16)
+        except ValueError:
+            continue
+        base = start - offset
+        if path not in bases or base < bases[path]:
+            bases[path] = base
+    candidates = sorted(
+        bases,
+        key=lambda path: (
+            0 if Path(path).name == "libc.so.6" else
+            1 if Path(path).name == "libdl.so" else 2
+        ),
+    )
+    for path in candidates:
+        if "libc.so" not in Path(path).name and "libdl.so" not in Path(path).name:
+            continue
+        data = None
+        for file_path in (f"/proc/{pid}/root{path}", path):
+            try:
+                data = Path(file_path).read_bytes()
+                break
+            except OSError:
+                continue
+        if data is None:
+            continue
+        offset = elf_dlopen_offset(data)
+        if offset is not None:
+            return bases[path] + offset
+    return None
+
+
+class _UserRegs(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_ulonglong) for name in (
+        "r15", "r14", "r13", "r12", "rbp", "rbx", "r11", "r10", "r9", "r8",
+        "rax", "rcx", "rdx", "rsi", "rdi", "orig_rax", "rip", "cs", "eflags",
+        "rsp", "ss", "fs_base", "gs_base", "ds", "es", "fs", "gs",
+    )]
+
+
+_PTRACE_ATTACH = 16
+_PTRACE_DETACH = 17
+_PTRACE_CONT = 7
+_PTRACE_GETREGS = 12
+_PTRACE_SETREGS = 13
+_PTRACE_PEEKDATA = 2
+_PTRACE_POKEDATA = 5
+_PTRACE_GETREGSET = 0x4204
+_PTRACE_SETREGSET = 0x4205
+_NT_X86_XSTATE = 0x202
+_WALL = 0x40000000
+_SIGTRAP = 5
+
+
+class _Iovec(ctypes.Structure):
+    _fields_ = [("iov_base", ctypes.c_void_p), ("iov_len", ctypes.c_size_t)]
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.ptrace.restype = ctypes.c_long
+_libc.ptrace.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+_libc.waitpid.restype = ctypes.c_int
+_libc.waitpid.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+
+
+def _ptrace(request: int, tid: int, addr: int = 0, data: int = 0) -> tuple[int, int]:
+    ctypes.set_errno(0)
+    result = _libc.ptrace(
+        request,
+        tid,
+        ctypes.c_void_p(addr) if addr else None,
+        ctypes.c_void_p(data & 0xffffffffffffffff) if data else None,
+    )
+    return result, ctypes.get_errno()
+
+
+def _ptrace_struct(request: int, tid: int, struct_obj: ctypes.Structure) -> int:
+    ctypes.set_errno(0)
+    result = _libc.ptrace(
+        request, tid, None, ctypes.cast(ctypes.byref(struct_obj), ctypes.c_void_p)
+    )
+    err = ctypes.get_errno()
+    if result == -1 and err:
+        raise RuntimeError(f"ptrace request {request} failed: {os.strerror(err)}")
+    return result
+
+
+def _get_xstate(tid: int) -> bytes:
+    size = 16384
+    buf = ctypes.create_string_buffer(size)
+    iov = _Iovec(ctypes.cast(buf, ctypes.c_void_p), size)
+    ctypes.set_errno(0)
+    result = _libc.ptrace(
+        _PTRACE_GETREGSET, tid, ctypes.c_void_p(_NT_X86_XSTATE),
+        ctypes.cast(ctypes.byref(iov), ctypes.c_void_p),
+    )
+    err = ctypes.get_errno()
+    if result == -1 and err:
+        raise RuntimeError(f"ptrace GETREGSET failed: {os.strerror(err)}")
+    return bytes(buf.raw[:iov.iov_len])
+
+
+def _set_xstate(tid: int, data: bytes) -> None:
+    buf = ctypes.create_string_buffer(data, len(data))
+    iov = _Iovec(ctypes.cast(buf, ctypes.c_void_p), len(data))
+    ctypes.set_errno(0)
+    result = _libc.ptrace(
+        _PTRACE_SETREGSET, tid, ctypes.c_void_p(_NT_X86_XSTATE),
+        ctypes.cast(ctypes.byref(iov), ctypes.c_void_p),
+    )
+    err = ctypes.get_errno()
+    if result == -1 and err:
+        raise RuntimeError(f"ptrace SETREGSET failed: {os.strerror(err)}")
+
+
+def _wait_stop(tid: int) -> int:
+    status = ctypes.c_int()
+    while True:
+        result = _libc.waitpid(tid, ctypes.byref(status), _WALL)
+        if result < 0:
+            err = ctypes.get_errno()
+            if err == 4:  # EINTR
+                continue
+            raise RuntimeError(f"waitpid({tid}) failed: {os.strerror(err)}")
+        if (status.value & 0xff) == 0x7f:
+            return (status.value >> 8) & 0xff
+        raise RuntimeError(f"target thread {tid} stopped unexpectedly (status=0x{status.value:x})")
+
+
+def _read_word(tid: int, addr: int) -> int:
+    ctypes.set_errno(0)
+    value = _libc.ptrace(_PTRACE_PEEKDATA, tid, ctypes.c_void_p(addr), None)
+    err = ctypes.get_errno()
+    if value == -1 and err:
+        raise RuntimeError(f"ptrace read failed at 0x{addr:x}: {os.strerror(err)}")
+    return value & 0xffffffffffffffff
+
+
+def _write_word(tid: int, addr: int, word: int) -> None:
+    result, err = _ptrace(_PTRACE_POKEDATA, tid, addr, word)
+    if result == -1 and err:
+        raise RuntimeError(f"ptrace write failed at 0x{addr:x}: {os.strerror(err)}")
+
+
+def _write_memory(tid: int, addr: int, data: bytes, saved: dict[int, int]) -> None:
+    pos = addr
+    index = 0
+    while index < len(data):
+        aligned = pos & ~7
+        shift = (pos & 7) * 8
+        if aligned not in saved:
+            saved[aligned] = _read_word(tid, aligned)
+        current = _read_word(tid, aligned)
+        take = min(8 - (pos & 7), len(data) - index)
+        mask = ((1 << (take * 8)) - 1) << shift
+        chunk = int.from_bytes(data[index:index + take], "little") << shift
+        _write_word(tid, aligned, (current & ~mask) | chunk)
+        pos += take
+        index += take
+
+
+def _restore_memory(tid: int, saved: dict[int, int]) -> None:
+    for addr, word in saved.items():
+        try:
+            _write_word(tid, addr, word)
+        except RuntimeError:
+            pass
+
+
+def _writable_stack(pid: int, rsp: int) -> tuple[int, int]:
+    try:
+        maps = Path(f"/proc/{pid}/maps").read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read maps for PID {pid}: {exc}") from exc
+    for line in maps.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or "w" not in parts[1]:
+            continue
+        try:
+            start, end = (int(v, 16) for v in parts[0].split("-"))
+        except ValueError:
+            continue
+        if start <= rsp < end:
+            return start, end
+    raise RuntimeError("Could not find the target stack mapping")
+
+
+def _inject_ptrace(pid: int, library: str) -> None:
+    if not Path(f"/proc/{pid}").exists():
+        raise RuntimeError(f"Process {pid} does not exist")
+    dlopen_addr = resolve_dlopen(pid)
+    if dlopen_addr is None:
+        raise RuntimeError(f"Could not find dlopen in process {pid}")
+    lib_path = str(Path(library).resolve())
+    lib_name = Path(library).name
+    attached: list[int] = []
+    call_tid = pid
+    saved_memory: dict[int, int] = {}
+    regs = _UserRegs()
+    original_regs = _UserRegs()
+    xstate: bytes | None = None
+    have_regs = False
+    try:
+        # Stop only the main thread. Other target threads keep running so the
+        # loader can finish and the library watcher can start normally.
+        result, err = _ptrace(_PTRACE_ATTACH, call_tid)
+        if result == -1 and err:
+            raise RuntimeError(
+                f"ptrace attach failed for PID {call_tid}: {os.strerror(err)}. "
+                "External mode needs sudo or pkexec."
+            )
+        _wait_stop(call_tid)
+        attached.append(call_tid)
+        _ptrace_struct(_PTRACE_GETREGS, call_tid, regs)
+        original_regs = _UserRegs.from_buffer_copy(regs)
+        have_regs = True
+        xstate = _get_xstate(call_tid)
+        stack_start, stack_end = _writable_stack(pid, regs.rsp)
+        path_bytes = lib_path.encode("utf-8") + b"\0"
+        base = max(stack_start + 0x200, regs.rsp - 0x1200)
+        base = (base + 0xf) & ~0xf
+        new_rsp = base - 8
+        path_addr = base + 0x200
+        if (
+            new_rsp <= stack_start + 8
+            or path_addr + len(path_bytes) > stack_end
+            or path_addr >= regs.rsp
+        ):
+            raise RuntimeError("No safe scratch space on the target stack")
+
+        _write_memory(call_tid, path_addr, path_bytes, saved_memory)
+        # Return to address zero to trap the end of dlopen with a fault.
+        _write_memory(call_tid, new_rsp, b"\0" * 8, saved_memory)
+
+        regs.rip = dlopen_addr
+        regs.rsp = new_rsp
+        regs.rdi = path_addr
+        regs.rsi = 2  # RTLD_NOW
+        regs.rax = 0
+        regs.eflags &= ~(1 << 10)  # clear DF for the call
+        _ptrace_struct(_PTRACE_SETREGS, call_tid, regs)
+        result, err = _ptrace(_PTRACE_CONT, call_tid)
+        if result == -1 and err:
+            raise RuntimeError(f"ptrace continue failed: {os.strerror(err)}")
+        for _ in range(32):
+            signal = _wait_stop(call_tid)
+            _ptrace_struct(_PTRACE_GETREGS, call_tid, regs)
+            if regs.rip < 0x1000:
+                break
+            # Forward unrelated signals and continue waiting for the return.
+            if signal in (_SIGTRAP, 19):  # SIGTRAP, SIGSTOP
+                raise RuntimeError(f"Target stopped unexpectedly with signal {signal}")
+            _ptrace(_PTRACE_CONT, call_tid, 0, signal)
+        else:
+            raise RuntimeError("dlopen did not return")
+
+        _restore_memory(call_tid, saved_memory)
+        saved_memory.clear()
+        _ptrace_struct(_PTRACE_SETREGS, call_tid, original_regs)
+        if xstate is not None:
+            _set_xstate(call_tid, xstate)
+    except Exception:
+        if call_tid in attached:
+            try:
+                _restore_memory(call_tid, saved_memory)
+                if have_regs:
+                    _ptrace_struct(_PTRACE_SETREGS, call_tid, original_regs)
+                    if xstate is not None:
+                        _set_xstate(call_tid, xstate)
+            except RuntimeError:
+                pass
+        raise
+    finally:
+        for tid in attached:
+            try:
+                _ptrace(_PTRACE_DETACH, tid)
+            except Exception:
+                pass
+    time.sleep(0.2)
+    try:
+        maps = Path(f"/proc/{pid}/maps").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        maps = ""
+    if lib_name not in maps:
+        raise RuntimeError("dlopen returned but the Basalt library is not mapped")
+    print(f"Injected Basalt into PID {pid}.")
+
+
+def inject_main(pid: int, library: str) -> int:
+    """Injected helper: load the library in a running process with ptrace."""
+    _inject_ptrace(pid, library)
+    return 0
+
+
+def run_external_inject(pid: int, library: str) -> None:
+    script = str(Path(__file__).resolve())
+    args = [sys.executable, script, "_inject", "--pid", str(pid), "--lib", str(library)]
+    if os.geteuid() == 0:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        if result.returncode != 0:
+            detail = ((result.stdout or "") + (result.stderr or "")).strip()
+            raise RuntimeError(f"External injection failed: {detail}")
+        if result.stdout.strip():
+            print(result.stdout.strip())
+        return
+
+    # Try a direct ptrace attach first. Flatpak targets often allow this for
+    # the same user. Fall back to sudo/pkexec when permission is denied.
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("External injection timed out") from exc
+    if result.returncode == 0:
+        if result.stdout.strip():
+            print(result.stdout.strip())
+        return
+    detail = ((result.stdout or "") + (result.stderr or "")).strip()
+    permission_denied = (
+        "Operation not permitted" in detail
+        or "Permission denied" in detail
+        or "needs sudo" in detail
+    )
+    if not permission_denied:
+        raise RuntimeError(f"External injection failed: {detail}")
+
+    if sys.stdin.isatty():
+        sudo = shutil.which("sudo")
+        if not sudo:
+            raise RuntimeError(
+                "External mode needs administrator permission, but sudo is not installed.\n"
+                f"{detail}"
+            )
+        command = [sudo, "--", *args]
+    else:
+        pkexec = shutil.which("pkexec")
+        if not pkexec:
+            raise RuntimeError(
+                "External mode needs administrator permission. Run in a terminal "
+                "so sudo can ask for the password.\n" + detail
+            )
+        command = [pkexec, *args]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("External injection timed out or was cancelled") from exc
+    if result.returncode != 0:
+        detail = ((result.stdout or "") + (result.stderr or "")).strip()
+        if detail:
+            raise RuntimeError(f"External injection failed: {detail}")
+        raise RuntimeError("External injection failed or was cancelled")
+    if result.stdout.strip():
+        print(result.stdout.strip())
 
 
 def read_session(backend: str) -> dict[str, str]:
@@ -230,11 +703,12 @@ def launch(backend: str, uri: str, wait: float, mode: str) -> int:
 
     inner = (
         "rm -f /etc/ld.so.preload; "
-        f"printf '%s\\n' {shlex.quote(str(sandbox_lib))} > /etc/ld.so.preload; "
         f"export BASALT_MODE={shlex.quote(mode)}; "
         f"export BASALT_DATA_DIR={shlex.quote(sandbox_data)}; "
         f"export BASALT_LOG_FILE={shlex.quote(sandbox_log)}; "
     )
+    if mode == "internal":
+        inner += f"printf '%s\\n' {shlex.quote(str(sandbox_lib))} > /etc/ld.so.preload; "
     if backend == "nightcap":
         inner += f"exec {shlex.quote(info['binary'])} --launch-uri {shlex.quote(uri)}"
     else:
@@ -256,8 +730,12 @@ def launch(backend: str, uri: str, wait: float, mode: str) -> int:
     except OSError:
         pass
 
-    print(f"Starting {info['label']}...")
+    if mode == "external":
+        print(f"Starting {info['label']} without preload...")
+    else:
+        print(f"Starting {info['label']}...")
     deadline = time.monotonic() + wait
+    injected = mode != "external"
     while time.monotonic() < deadline:
         if session_path.is_file():
             session = read_session(backend)
@@ -276,6 +754,12 @@ def launch(backend: str, uri: str, wait: float, mode: str) -> int:
             for line in tail:
                 print(f"  {line}", file=sys.stderr)
             return 1
+        if not injected:
+            pid = find_engine_pid(backend)
+            if pid is not None:
+                print(f"Found Roblox engine (PID {pid}). Injecting from outside with ptrace...")
+                run_external_inject(pid, sandbox_lib)
+                injected = True
         time.sleep(0.1)
 
     print(
@@ -590,7 +1074,14 @@ def main() -> int:
 
     subparsers.add_parser("gui", help="open the desktop window")
 
+    inject_parser = subparsers.add_parser("_inject", help=argparse.SUPPRESS)
+    inject_parser.add_argument("--pid", type=int, required=True)
+    inject_parser.add_argument("--lib", required=True)
+
     args = parser.parse_args()
+
+    if args.command == "_inject":
+        return inject_main(args.pid, args.lib)
 
     if args.command == "launch":
         uri = args.uri or (

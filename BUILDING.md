@@ -20,8 +20,9 @@ the custom client in `linux/basalt`:
 ```
 
 See `linux/README.md` for all commands, modes, and data paths. The desktop
-window needs Tkinter (`python3-tk`). The library is loaded through
-`/etc/ld.so.preload` inside the Flatpak sandbox only.
+window needs Tkinter (`python3-tk`). Internal mode loads the library through
+`/etc/ld.so.preload` inside the Flatpak sandbox only. External mode injects the library from outside with ptrace. It uses
+`sudo` or `pkexec` only if direct ptrace permission is denied.
 
 ## Native Android build (ARM64 Roblox 2.744.1081)
 
