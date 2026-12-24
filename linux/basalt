@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "native"
 DEFAULT_PLACE_URI = "roblox://experiences/start?placeId=4483381587"
+MODES = ("external", "internal")
 
 BACKENDS = {
     "nightcap": {
@@ -49,6 +50,29 @@ def data_dir(backend: str) -> Path:
 def channel_dirs(backend: str) -> tuple[Path, Path, Path]:
     root = data_dir(backend)
     return root / "channel" / "in", root / "channel" / "out", root / "workspace"
+
+
+def stored_mode(backend: str) -> str:
+    path = data_dir(backend) / "mode"
+    try:
+        value = path.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return "external"
+    return value if value in MODES else "external"
+
+
+def session_mode(backend: str) -> str:
+    return read_session(backend).get("mode") or stored_mode(backend)
+
+
+def resolve_mode(backend: str, requested: str | None) -> str:
+    active = session_mode(backend)
+    if requested and requested != active:
+        raise RuntimeError(
+            f"The client is running in {active} mode. "
+            f"Relaunch with: basalt launch --backend {backend} --mode {requested}"
+        )
+    return active
 
 
 def backend_library() -> Path:
@@ -171,7 +195,7 @@ def completion_status(log: str, scheduled: bool) -> int | None:
     return int(requests[-1]) if requests else None
 
 
-def launch(backend: str, uri: str, wait: float) -> int:
+def launch(backend: str, uri: str, wait: float, mode: str) -> int:
     info = BACKENDS[backend]
     app = info["app"]
     if not shutil.which("flatpak"):
@@ -184,6 +208,10 @@ def launch(backend: str, uri: str, wait: float) -> int:
     autoexec = workspace / "autoexec"
     for folder in (root, in_dir, out_dir, workspace, autoexec):
         folder.mkdir(parents=True, exist_ok=True)
+    if set(backend_pids(app, info["binary"])) | set(engine_pids()):
+        print("Stopping existing client...")
+        stop(backend)
+    (root / "mode").write_text(mode + "\n", encoding="utf-8")
     remove_pending_commands(backend)
 
     session_path = out_dir / "session.txt"
@@ -203,6 +231,7 @@ def launch(backend: str, uri: str, wait: float) -> int:
     inner = (
         "rm -f /etc/ld.so.preload; "
         f"printf '%s\\n' {shlex.quote(str(sandbox_lib))} > /etc/ld.so.preload; "
+        f"export BASALT_MODE={shlex.quote(mode)}; "
         f"export BASALT_DATA_DIR={shlex.quote(sandbox_data)}; "
         f"export BASALT_LOG_FILE={shlex.quote(sandbox_log)}; "
     )
@@ -235,7 +264,8 @@ def launch(backend: str, uri: str, wait: float) -> int:
             if session.get("protocol"):
                 print(
                     f"{info['label']} engine started "
-                    f"(protocol={session.get('protocol')}, schedule={session.get('schedule', '?')})"
+                    f"(protocol={session.get('protocol')}, mode={session.get('mode', mode)}, "
+                    f"schedule={session.get('schedule', '?')})"
                 )
                 print(f"Data directory: {root}")
                 print(f"Workspace: {workspace}")
@@ -272,7 +302,10 @@ def wait_until_ready(backend: str, timeout: float) -> None:
     )
 
 
-def send_command(backend: str, source: str, direct: bool, timeout: float, verbose: bool) -> int:
+def send_command(backend: str, source: str, direct: bool, timeout: float, verbose: bool, mode: str | None = None) -> int:
+    mode = mode or session_mode(backend)
+    if mode == "internal":
+        direct = True
     deadline = time.monotonic() + timeout
     in_dir, out_dir, _ = channel_dirs(backend)
     if not (out_dir / "session.txt").is_file() and not engine_pids():
@@ -349,11 +382,12 @@ def read_source(args: argparse.Namespace) -> str:
     raise RuntimeError("Pass a Luau file, --eval CODE, or pipe source on stdin")
 
 
-def repl(backend: str, timeout: float, verbose: bool) -> int:
-    print("Basalt Lua REPL (scheduled mode). Type .help for commands.")
+def repl(backend: str, timeout: float, verbose: bool, mode: str | None = None) -> int:
+    mode = resolve_mode(backend, mode)
+    print(f"Basalt Lua REPL ({mode} mode). Type .help for commands.")
     while True:
         try:
-            line = input("basalt> ")
+            line = input(f"basalt[{mode}]> ")
         except EOFError:
             print()
             return 0
@@ -373,7 +407,7 @@ def repl(backend: str, timeout: float, verbose: bool) -> int:
             print("\033[2J\033[H", end="")
             continue
         try:
-            code = send_command(backend, line + "\n", False, timeout, verbose)
+            code = send_command(backend, line + "\n", False, timeout, verbose, mode)
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             code = 1
@@ -400,6 +434,7 @@ def status(backend: str | None) -> int:
             for key in ("pid", "protocol", "loader", "schedule", "vm"):
                 if key in session:
                     print(f"    {key}: {session[key]}")
+        print(f"  Mode: {session.get('mode') or stored_mode(name)}")
         print(f"  Engine process: {'yes' if pids else 'no'}")
         print(f"  Script environment: {'ready' if (out_dir / 'ready').is_file() else 'not ready'}")
         print(f"  Pending commands: {pending}")
@@ -516,6 +551,12 @@ def main() -> int:
     place_group.add_argument("--place", default=None, help="Roblox place ID to join")
     place_group.add_argument("--uri", default=None, help="custom Roblox launch URI")
     launch_parser.add_argument("--wait", type=float, default=30, help="seconds to wait for engine startup")
+    launch_parser.add_argument(
+        "--mode",
+        choices=MODES,
+        default="external",
+        help="external: full support; internal: limited support with a smaller footprint (default: external)",
+    )
 
     exec_parser = subparsers.add_parser("exec", help="run a Luau script")
     exec_parser.add_argument("file", nargs="?", help="Luau source file")
@@ -524,11 +565,13 @@ def main() -> int:
     exec_parser.add_argument("--timeout", type=float, default=30, help="seconds to wait for the result")
     exec_parser.add_argument("--verbose", action="store_true", help="print the raw result log")
     exec_parser.add_argument("--backend", choices=sorted(BACKENDS), default="nightcap")
+    exec_parser.add_argument("--mode", choices=MODES, default=None, help="must match the active launch mode")
 
     repl_parser = subparsers.add_parser("repl", help="interactive Luau REPL")
     repl_parser.add_argument("--timeout", type=float, default=30)
     repl_parser.add_argument("--verbose", action="store_true")
     repl_parser.add_argument("--backend", choices=sorted(BACKENDS), default="nightcap")
+    repl_parser.add_argument("--mode", choices=MODES, default=None, help="must match the active launch mode")
 
     status_parser = subparsers.add_parser("status", help="show session and process state")
     status_parser.add_argument("--backend", choices=sorted(BACKENDS), default=None)
@@ -545,6 +588,8 @@ def main() -> int:
     workspace_parser.add_argument("files", nargs="*", help="Luau files to copy to workspace/autoexec")
     workspace_parser.add_argument("--backend", choices=sorted(BACKENDS), default="nightcap")
 
+    subparsers.add_parser("gui", help="open the desktop window")
+
     args = parser.parse_args()
 
     if args.command == "launch":
@@ -555,14 +600,18 @@ def main() -> int:
             parser.error("--place must be a numeric place ID")
         if not uri:
             parser.error("--uri must not be empty")
-        return launch(args.backend, uri, args.wait)
+        return launch(args.backend, uri, args.wait, args.mode)
     if args.command == "exec":
         if args.eval is not None and args.file is not None:
             parser.error("Pass either a file or --eval, not both")
         source = read_source(args)
-        return send_command(args.backend, source, args.direct, args.timeout, args.verbose)
+        mode = resolve_mode(args.backend, args.mode)
+        return send_command(args.backend, source, args.direct, args.timeout, args.verbose, mode)
     if args.command == "repl":
-        return repl(args.backend, args.timeout, args.verbose)
+        return repl(args.backend, args.timeout, args.verbose, args.mode)
+    if args.command == "gui":
+        gui = Path(__file__).with_name("basalt-gui")
+        os.execv(sys.executable, [sys.executable, str(gui)])
     if args.command == "status":
         return status(args.backend)
     if args.command == "log":

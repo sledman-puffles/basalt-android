@@ -40,11 +40,13 @@ Build the Linux x86_64 preload library:
 make -C native PLATFORM=linux MODE=development -j4
 ```
 
-The custom Linux client is `linux/basalt`. It starts Nightcap in Flatpak,
+The custom Linux client is `linux/basalt`. It has a command-line interface and
+an external desktop window (`linux/basalt gui`). It starts Nightcap in Flatpak,
 injects the library inside the sandbox, and provides `launch`, `exec`, `repl`,
-`status`, `log`, `workspace`, and `stop` commands. Nightcap is the supported
-backend. Sober support is experimental because Sober has anti-tamper. See
-[linux/README.md](linux/README.md) for details.
+`gui`, `status`, `log`, `workspace`, and `stop`. Launch modes are `external`
+(full features) and `internal` (limited features, smaller footprint). Nightcap
+is the supported backend. Sober support is experimental because Sober has
+anti-tamper. See [linux/README.md](linux/README.md) for details.
 
 ## Features
 

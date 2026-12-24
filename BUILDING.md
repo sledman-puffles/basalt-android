@@ -19,8 +19,9 @@ the custom client in `linux/basalt`:
 ./linux/basalt exec -e 'return 1 + 1'
 ```
 
-See `linux/README.md` for all commands and data paths. The library is loaded
-through `/etc/ld.so.preload` inside the Flatpak sandbox only.
+See `linux/README.md` for all commands, modes, and data paths. The desktop
+window needs Tkinter (`python3-tk`). The library is loaded through
+`/etc/ld.so.preload` inside the Flatpak sandbox only.
 
 ## Native Android build (ARM64 Roblox 2.744.1081)
 

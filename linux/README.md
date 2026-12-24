@@ -1,13 +1,15 @@
 # Basalt Linux client
 
-`linux/basalt` is a small command-line client for the Linux x86_64 port of
-Basalt. It starts a Roblox Android-translation client in Flatpak with the
-preload library and talks to it through the shared channel directory.
+`linux/basalt` is the Linux x86_64 client for Basalt. It has a command-line
+interface and an external desktop window (`basalt gui`). It starts a Roblox
+Android-translation client in Flatpak with the preload library and talks to it
+through the shared channel directory.
 
 ## Requirements
 
 - Linux x86_64
 - Python 3
+- Tkinter (`python3-tk`) for the desktop window
 - Flatpak
 - Nightcap (`io.github.CoderDayton.nightcap`, the default) and/or Sober
   (`org.vinegarhq.Sober`)
@@ -30,17 +32,45 @@ export BASALT_LINUX_LIB=/path/to/libbasalt-linux-x86_64-dev.so
 ## Use the client
 
 ```sh
-./linux/basalt launch                    # start Nightcap with the executor
-./linux/basalt launch --backend sober    # start Sober instead
+./linux/basalt launch                    # start Nightcap in external mode
+./linux/basalt launch --mode internal    # start Nightcap in internal mode
+./linux/basalt launch --backend sober    # start Sober instead (experimental)
 ./linux/basalt status                    # show session and process state
-./linux/basalt exec -e 'return 1 + 1'    # run Lua in scheduled mode
+./linux/basalt exec -e 'return 1 + 1'    # run Lua
 ./linux/basalt exec script.luau          # run a Lua file
 ./linux/basalt exec --direct -e 'return 1 + 1'
 ./linux/basalt repl                      # interactive Lua prompt
 ./linux/basalt log --lines 50            # show the engine log
 ./linux/basalt workspace script.luau     # copy a script to autoexec
+./linux/basalt gui                       # open the external desktop window
 ./linux/basalt stop                      # stop the client
 ```
+
+## Modes
+
+Choose a mode at launch with `--mode` or with the mode buttons in the desktop
+window. `exec` and `repl` use the active launch mode. To change mode, launch
+again with the other mode; `launch` stops the old client first.
+
+| Mode | Support | Footprint |
+| --- | --- | --- |
+| `external` | Full support: scheduled scripts, `task`, `loadstring`, `readfile`, `writefile`, `identifyexecutor`, HTTP helper, autoexec, and direct mode. | Two inline hooks and the scheduler env. Higher detection surface. |
+| `internal` | Limited support: direct scripts only. No scheduler, autoexec, workspace APIs, `loadstring`, or `identifyexecutor`. | One inline hook only and no scheduler env. Smaller footprint. |
+
+The internal mode has a smaller footprint, but it is not a guarantee against
+detection or anti-tamper. Scripts that need scheduled mode fail with an error
+in internal mode.
+
+## Desktop window
+
+```sh
+./linux/basalt gui
+```
+
+The window has a Backend selector, an External/Internal mode switch, Launch,
+Stop, Refresh, a Luau editor (Open, Save, Clear, Run), and an output console.
+`Ctrl+Enter` runs the editor contents. The window runs outside Roblox and uses
+the same local channel as the command-line client.
 
 `launch` accepts `--place <id>` or `--uri <roblox-uri>` to choose a game, and
 `--wait <seconds>` to change the startup timeout. `exec` accepts `--timeout`,

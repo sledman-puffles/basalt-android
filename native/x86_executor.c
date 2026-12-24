@@ -153,6 +153,7 @@ static int autoexec_bootstrapped;
 static int64_t completion_ready_at;
 static int64_t ready_at;
 static int ready_written;
+static int internal_mode;
 #define READY_WARMUP_MS 3000
 
 static int64_t monotonic_ms(void) {
@@ -635,6 +636,11 @@ static void process_command(void* L, const char* token) {
         free(data);
         return;
     }
+    if (mode == 2 && internal_mode) {
+        write_result(stem, "load status=2\nscheduled mode is disabled in internal mode\nrequest completed status=2\n");
+        free(data);
+        return;
+    }
 
     char* compiled = NULL;
     if (source_mode) {
@@ -837,11 +843,12 @@ static void scan_channel(void* L, void* callee_slot) {
            script's capabilities. */
         if (!donor_env && !capture_donor(L, callee_slot)) break;
         if (*(uintptr_t*)((uint8_t*)L + L_GLOBAL) != donor_global) break;
-        bootstrap_autoexec(L);
+        if (!internal_mode) bootstrap_autoexec(L);
         process_command(L, entry->d_name);
     }
     closedir(dir);
-    if (donor_env && !autoexec_bootstrapped && *(uintptr_t*)((uint8_t*)L + L_GLOBAL) == donor_global)
+    if (!internal_mode && donor_env && !autoexec_bootstrapped &&
+        *(uintptr_t*)((uint8_t*)L + L_GLOBAL) == donor_global)
         bootstrap_autoexec(L);
 }
 
@@ -853,7 +860,8 @@ static unsigned call_count;
 void x86_callint_detour(void* L, void* func) {
     if (!channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
     ++call_count;
-    if (call_count < 1024 || (call_count & 1023) != 0) return;
+    unsigned mask = internal_mode ? 63u : 1023u;
+    if (call_count < mask + 1 || (call_count & mask) != 0) return;
     __atomic_store_n(&dispatching, 1, __ATOMIC_RELEASE);
     scan_channel(L, func);
     __atomic_store_n(&dispatching, 0, __ATOMIC_RELEASE);
@@ -861,7 +869,7 @@ void x86_callint_detour(void* L, void* func) {
 
 void x86_hook_detour(void* L, void* from) {
     (void)from;
-    if (!channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
+    if (internal_mode || !channel_ready || __atomic_load_n(&dispatching, __ATOMIC_ACQUIRE)) return;
     ++resume_count;
     if (resume_count < 256 || (resume_count & 63) != 0) return;
     if (!donor_env) return; /* the callint path captures and validates the env */
@@ -872,6 +880,8 @@ void x86_hook_detour(void* L, void* from) {
 
 int x86_executor_start(void) {
     init_paths();
+    const char* mode_env = getenv("BASALT_MODE");
+    internal_mode = mode_env && (strcmp(mode_env, "internal") == 0 || strcmp(mode_env, "stealth") == 0);
     mkdir(CHANNEL, 0777);
     mkdir(IN_DIR, 0777);
     mkdir(OUT_DIR, 0777);
@@ -888,20 +898,26 @@ int x86_executor_start(void) {
     engine_patch_signature_check();
     FILE* session = fopen(SESSION, "w");
     if (session) {
-        fprintf(session, "pid=%d\nprotocol=3\nloader=engine-native\nschedule=1\nvm=game\n", getpid());
+        fprintf(session, "pid=%d\nprotocol=3\nloader=engine-native\nschedule=%d\nmode=%s\nvm=game\n",
+                getpid(), internal_mode ? 0 : 1, internal_mode ? "internal" : "external");
         fclose(session);
     }
-    if (hook_x86_inline(g_engine.resume_entry, (void*)x86_hook_detour, 16) != HOOK_OK) {
-        report("x86 dispatch hook failed");
-        return -1;
+    if (!internal_mode) {
+        if (hook_x86_inline(g_engine.resume_entry, (void*)x86_hook_detour, 16) != HOOK_OK) {
+            report("x86 dispatch hook failed");
+            return -1;
+        }
     }
     // Mid-execution dispatch: capabilities are live while a script call runs.
     extern void x86_callint_detour(void*, void*);
     /* luaD_callint: prologue ends mid-instruction at 16; steal 14 bytes. */
-    if (hook_x86_inline((uint64_t)g_engine.luaD_callint, (void*)x86_callint_detour, 14) != HOOK_OK)
-        report("x86 callint hook failed (resume path only)");
+    if (hook_x86_inline((uint64_t)g_engine.luaD_callint, (void*)x86_callint_detour, 14) != HOOK_OK) {
+        report("x86 callint hook failed");
+        if (internal_mode) return -1;
+    }
     channel_ready = 1;
-    report("x86 dispatch hook ready: engine=0x%llx resume=0x%llx",
+    report("x86 dispatch hook ready: mode=%s engine=0x%llx resume=0x%llx",
+           internal_mode ? "internal" : "external",
            (unsigned long long)g_engine.base, (unsigned long long)g_engine.resume_entry);
     return 0;
 }

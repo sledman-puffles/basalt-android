@@ -10,7 +10,10 @@
 | Sober engine detection and hooks | Verified; libroblox is found in an anonymous memfd by build ID. |
 | Sober command execution | Not verified. Sober has anti-tamper; treat it as experimental and use Nightcap. |
 | VM change and recapture | Implemented, not verified in-game. |
-| Custom Linux client | `linux/basalt` verified for launch, stop, status, exec (scheduled and direct), errors, autoexec, workspace. |
+| Custom Linux client | `linux/basalt` verified for launch, stop, status, exec (scheduled and direct), errors, autoexec, workspace, and the external mode switch. |
+| External mode | Full support: verified scheduled/direct commands, autoexec, and workspace APIs on the Nightcap login screen. |
+| Internal mode | Limited support: verified direct commands and one-hook startup. Scheduled mode and workspace APIs are disabled. Not tested against detection. |
+| Desktop window | `linux/basalt gui` opens outside Roblox with backend and mode controls, editor, Run, and output. Layout viewed; buttons use the verified CLI. |
 
 ## Android (Roblox 2.744.1081, ARM64)
 
